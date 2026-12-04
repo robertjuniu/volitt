@@ -1,0 +1,431 @@
+import { useCallback, useRef, useState } from 'react'
+import { capabilitiesFor, modelLabel } from '../../main/adapters'
+import type { AgentDef, AgentEvent, CmdResult, Connection, RunResult } from '../../shared/types'
+import {
+  api, mapConv, mapMsg, mapPane, uid, usageKey,
+  type AppState, type Conversation, type Msg, type Pane, type PaneCfg, type Part, type Profile
+} from './state'
+
+export type PaneStatus = 'idle' | 'thinking' | 'writing' | 'tool' | 'perm' | 'error' | 'done'
+export interface Runtime { status: PaneStatus; runId?: string; startedAt?: number }
+export const paneKey = (convId: string, idx: 0 | 1) => `${convId}:${idx}`
+export const sessionKey = (c: Conversation, p: Pane) => `${c.connectionId}|${p.agentId}|${p.cwd ?? c.path}`
+
+function applyEvent(m: Msg, ev: AgentEvent, runId: string): Msg {
+  const parts = [...m.parts]
+  const last = parts[parts.length - 1]
+  switch (ev.t) {
+    case 'text':
+    case 'thinking': {
+      const k = ev.t
+      if (last?.k === k) parts[parts.length - 1] = { ...last, text: last.text + ev.delta }
+      else if (ev.delta.trim() || k === 'text') parts.push({ k, text: ev.delta.replace(/^\n+/, '') })
+      return { ...m, parts }
+    }
+    case 'tool': {
+      const i = parts.findIndex((p) => p.k === 'tool' && p.id === ev.id)
+      if (i >= 0) {
+        const old = parts[i] as Extract<Part, { k: 'tool' }>
+        parts[i] = { ...old, title: ev.title || old.title, status: ev.status, output: ev.output ?? old.output, detail: ev.detail ?? old.detail, images: ev.images ? [...(old.images ?? []), ...ev.images] : old.images }
+      } else parts.push({ k: 'tool', id: ev.id, title: ev.title || 'Ferramenta', detail: ev.detail, output: ev.output, status: ev.status, images: ev.images })
+      return { ...m, parts }
+    }
+    case 'permission':
+      return { ...m, parts: [...parts, { k: 'perm', requestId: ev.requestId, runId, title: ev.title, detail: ev.detail, state: 'pending' }] }
+    case 'log': {
+      const i = parts.findIndex((p) => p.k === 'tool' && p.id === '__log')
+      if (i >= 0) { const o = parts[i] as any; parts[i] = { ...o, output: (o.output + '\n' + ev.text).slice(-6000) } }
+      else parts.push({ k: 'tool', id: '__log', title: 'Avisos do CLI', status: 'done', output: ev.text })
+      return { ...m, parts }
+    }
+    case 'usage':
+      return ev.run ? { ...m, meta: { ...m.meta, input: ev.run.input, output: ev.run.output, costUSD: ev.run.costUSD, durationMs: ev.run.durationMs } } : m
+    case 'session':
+      return ev.model ? { ...m, meta: { ...m.meta, model: ev.model } } : m
+    case 'error':
+      return { ...m, error: { message: ev.message, kind: ev.kind } }
+    case 'done':
+      return { ...m, status: ev.stopped ? 'stopped' : m.error || !ev.ok ? 'error' : 'done',
+        parts: parts.map((p) => (p.k === 'tool' && p.status === 'running' ? { ...p, status: ev.ok ? 'done' : 'error' } : p.k === 'perm' && p.state === 'pending' ? { ...p, state: 'denied' } : p)) }
+    default:
+      return m
+  }
+}
+
+function statusFrom(ev: AgentEvent, cur: PaneStatus): PaneStatus {
+  switch (ev.t) {
+    case 'text': return 'writing'
+    case 'thinking': return 'thinking'
+    case 'tool': return ev.status === 'running' ? 'tool' : 'thinking'
+    case 'permission': return 'perm'
+    case 'error': return 'error'
+    case 'done': return ev.ok ? 'done' : ev.stopped ? 'idle' : 'error'
+    default: return cur
+  }
+}
+
+export interface ToolRun { title: string; detail?: string; output?: string; status: string }
+/** No Antigravity o esforço faz parte do ID: gemini-4-neon + Alto → gemini-4-neon-high. */
+const slugEfforts = (s: AppState, agentId: string, model: string) => (model && s.modelEfforts[agentId]?.slug ? s.modelEfforts[agentId].map[model] : undefined)
+export function modelId(s: AppState, agentId: string, pane: PaneCfg): string | undefined {
+  const v = slugEfforts(s, agentId, pane.model)
+  if (!v?.length) return pane.model || undefined
+  return `${pane.model}-${v.includes(pane.effort) ? pane.effort : v.includes('medium') ? 'medium' : v[0]}`
+}
+
+const textOf = (m: Msg) => m.parts.map((x) => (x.k === 'text' ? x.text : '')).join('\n').trim()
+
+/** Conversa inteira em texto (os dois lados, em ordem), para resumos. */
+export function conversationText(s: AppState, c: Conversation) {
+  const name = (i: number) => s.agents.find((a) => a.id === c.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
+  return c.panes.flatMap((p, i) => p.messages.filter((m) => (m.from === 'user' || m.from === 'agent') && textOf(m))
+    .map((m) => ({ ts: m.ts, line: m.from === 'user' ? `Usuário para ${name(i)}: ${textOf(m)}` : `${name(i)}: ${textOf(m)}` })))
+    .sort((a, b) => a.ts - b.ts).map((x) => x.line).join('\n\n')
+}
+
+/** Falas de um lado só (para a troca de agente): o transcript inteiro e as últimas 3, literais. */
+export function sideText(s: AppState, c: Conversation, idx: 0 | 1) {
+  const name = s.agents.find((a) => a.id === c.panes[idx].agentId)?.name ?? 'Agente'
+  const lines = c.panes[idx].messages.filter((m) => (m.from === 'user' || m.from === 'agent') && textOf(m))
+    .map((m) => (m.from === 'user' ? `Usuário: ${textOf(m)}` : `${name}: ${textOf(m)}`))
+  return { name, all: lines.join('\n\n'), recent: lines.slice(-3).map((l) => (l.length > 2500 ? l.slice(0, 2500) + '…' : l)).join('\n\n') }
+}
+const handoffText = (h: NonNullable<Pane['handoff']>) =>
+  [h.intro ?? `Você assumiu este lado da conversa no lugar de ${h.from}.`, h.summary && `Resumo do que já foi feito aqui:\n${h.summary}`, h.recent && `Últimas mensagens antes da troca:\n${h.recent}`].filter(Boolean).join('\n\n')
+
+/** O que este lado ainda não viu: falas do outro lado desde a última vez e resumos novos de outras conversas do mesmo projeto. */
+function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
+  const pane = c.panes[idx], other = c.panes[1 - idx]
+  const oname = s.agents.find((a) => a.id === other.agentId)?.name ?? 'o outro agente'
+  let peer = other.messages.filter((m) => m.ts > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
+    .map((m) => (m.from === 'user' ? `Usuário para ${oname}: ${textOf(m)}` : `${oname}: ${textOf(m)}`)).join('\n\n')
+  if (peer.length > 8000) peer = '…' + peer.slice(-8000)
+  const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
+  const mem = (prof?.memory ?? []).filter((m) => m.convId !== c.id && m.updatedAt > (pane.memSeenAt ?? 0))
+  return [
+    mem.length && `Memória do projeto "${prof!.name}" (resumos de outras conversas deste projeto):\n${mem.map((m) => `- ${m.title}: ${m.summary}`).join('\n')}`,
+    peer && `Nesta conversa o usuário também fala com ${oname}. O que foi dito lá desde a sua última resposta:\n${peer}`
+  ].filter(Boolean).join('\n\n')
+}
+
+export interface SendOpts { modeOverride?: string; userText?: string; from?: Msg['from']; peer?: string; attachments?: string[]; silentUser?: boolean; modelOverride?: string
+  /** Junta o que foi dito do outro lado e a memória do projeto (mensagens do usuário fora da Equipe). */
+  share?: boolean }
+
+export function useEngine(stateRef: React.MutableRefObject<AppState | null>, update: (fn: (s: AppState) => AppState) => void) {
+  const [runtime, setRuntime] = useState<Record<string, Runtime>>({})
+  const [team, setTeam] = useState<Record<string, { phase: string; round: number }>>({})
+  const cancelled = useRef(new Set<string>())
+  const runIds = useRef<Record<string, string>>({})
+
+  const setRt = useCallback((k: string, r: Partial<Runtime> | null) =>
+    setRuntime((rt) => { const n = { ...rt }; if (r === null) delete n[k]; else n[k] = { ...(rt[k] ?? { status: 'idle' }), ...r } as Runtime; return n }), [])
+
+  const appendMsg = useCallback((convId: string, idx: 0 | 1, msg: Msg) =>
+    update((s) => mapPane(s, convId, idx, (p) => ({ ...p, messages: [...p.messages, msg] }))), [update])
+
+  /** Envia uma mensagem para um dos painéis e acompanha o streaming. */
+  const send = useCallback(async (convId: string, idx: 0 | 1, prompt: string, o: SendOpts = {}): Promise<RunResult & { tools?: ToolRun[] }> => {
+    const s = stateRef.current!
+    const conv = s.conversations.find((c) => c.id === convId)!
+    const pane = conv.panes[idx]
+    const agent = s.agents.find((a) => a.id === pane.agentId)
+    const connection = s.connections.find((c) => c.id === conv.connectionId)
+    const k = paneKey(convId, idx)
+    if (!agent || !connection) {
+      const error = !agent ? 'Agente não configurado.' : 'Conexão removida: escolha outra nas configurações.'
+      appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [], status: 'error', error: { message: error } })
+      return { ok: false, text: '', error }
+    }
+    const runId = uid()
+    runIds.current[k] = runId
+    const sk = sessionKey(conv, pane)
+    const shared = [pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx)].filter(Boolean).join('\n\n')
+    const full = shared ? `${shared}\n\nMensagem do usuário para você:\n${prompt}` : prompt
+    if (pane.handoff) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined })))
+    if (o.share) { const now = Date.now(); update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: now, memSeenAt: now }))) }
+    if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }] })
+    const replyId = uid()
+    appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
+    // Primeira mensagem dá nome à conversa.
+    update((st) => mapConv(st, convId, (c) => (c.title === 'Nova conversa' && (o.from ?? 'user') === 'user'
+      ? { ...c, title: (o.userText ?? prompt).replace(/\s+/g, ' ').slice(0, 60), autoTitle: true } : c)))
+    setRt(k, { status: 'thinking', runId, startedAt: Date.now() })
+
+    // Eventos chegam em rajadas; aplicamos uma vez por quadro para a leitura ficar estável.
+    // Ferramentas executadas, com a saída real: viram evidência na revisão em equipe.
+    const tools = new Map<string, ToolRun>()
+    let queue: AgentEvent[] = []
+    let frame = 0
+    const flush = () => {
+      frame = 0
+      const evs = queue; queue = []
+      if (!evs.length) return
+      update((st) => {
+        let next = mapPane(st, convId, idx, (p) => {
+          let np = p
+          for (const ev of evs) {
+            np = mapMsg(np, replyId, (m) => applyEvent(m, ev, runId))
+            if (ev.t === 'session') np = { ...np, sessionId: ev.sessionId, sessionKey: sk }
+            if (ev.t === 'usage' && ev.run?.context) np = { ...np, ctx: { used: ev.run.context, window: ev.run.contextWindow } }
+          }
+          return np
+        })
+        for (const ev of evs) {
+          const uk = usageKey(connection.id, agent.id)
+          if (ev.t === 'usage' || (ev.t === 'session' && ev.plan)) {
+            const prev = next.usage[uk] ?? { updatedAt: 0 }
+            next = { ...next, usage: { ...next.usage, [uk]: {
+              ...prev, updatedAt: Date.now(),
+              ...(ev.t === 'usage' && ev.windows ? { windows: ev.windows } : {}),
+              ...(ev.t === 'usage' && ev.run ? { lastRun: ev.run } : {}),
+              ...(ev.t === 'session' && ev.plan ? { plan: ev.plan } : {})
+            } } }
+          }
+          if (ev.t === 'session' && ev.model && !next.modelEfforts[agent.id]) {
+            const known = [...capabilitiesFor(agent.kind).models, ...(next.learnedModels[agent.id] ?? [])]
+            if (!known.some((m) => m.id === ev.model || modelLabel(m.id) === modelLabel(ev.model!))) next = { ...next, learnedModels: { ...next.learnedModels, [agent.id]: [...(next.learnedModels[agent.id] ?? []), { id: ev.model, label: modelLabel(ev.model) }] } }
+          }
+          if (ev.t === 'caps' && (ev.models || ev.modes)) next = { ...next, acpCaps: { ...next.acpCaps, [agent.id]: { models: ev.models, modes: ev.modes } } }
+          if (ev.t === 'caps' && ev.commands?.length) next = { ...next, cliCommands: { ...next.cliCommands, [agent.id]: ev.commands } }
+        }
+        return next
+      })
+      setRuntime((rt) => ({ ...rt, [k]: { ...(rt[k] ?? { status: 'idle' }), status: evs.reduce((st, ev) => statusFrom(ev, st), rt[k]?.status ?? 'thinking') } }))
+    }
+
+    const res = await api.run({
+      runId, paneKey: k, connection, agent, cwd: pane.cwd ?? conv.path, prompt: full, ensureDir: conv.scratch,
+      model: o.modelOverride ?? modelId(s, agent.id, pane), effort: slugEfforts(s, agent.id, pane.model) ? undefined : pane.effort || undefined, mode: o.modeOverride ?? (pane.mode || undefined),
+      sessionId: pane.sessionKey === sk ? pane.sessionId : undefined,
+      attachments: o.attachments
+    }, (ev) => {
+      if (ev.t === 'tool' && ev.id !== '__log') {
+        const o = tools.get(ev.id)
+        tools.set(ev.id, { title: ev.title || o?.title || '', detail: ev.detail ?? o?.detail, output: ev.output ?? o?.output, status: ev.status })
+      }
+      queue.push(ev)
+      if (!frame) frame = requestAnimationFrame(flush)
+    })
+    // O evento 'done' pode chegar depois da resposta do IPC; garantimos o fim da mensagem aqui.
+    queue.push({ t: 'done', ok: res.ok, stopped: !!res.stopped })
+    cancelAnimationFrame(frame); flush()
+    if (runIds.current[k] === runId) delete runIds.current[k]
+    // O modelo do config do CLI pode não existir na conta (ex.: Codex com ChatGPT): troca uma vez por um modelo liberado.
+    const alt = stateRef.current?.learnedModels[agent.id]?.[0]
+    if (!res.ok && !res.stopped && !pane.model && !o.modelOverride && alt && /model_not_found|model is not supported|not in .*catalog|unknown model/i.test(res.error ?? '')) {
+      update((st) => mapPane(st, convId, idx, (p) => ({ ...p, model: alt.id, messages: p.messages.filter((m) => m.id !== replyId) })))
+      appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [{ k: 'text', text: `Modelo do CLI indisponível na conta. Usando ${alt.label}.` }], status: 'done' })
+      return sendRef.current(convId, idx, full, { ...o, share: false, silentUser: true, modelOverride: alt.id })
+    }
+    setRt(k, { status: res.ok ? 'done' : res.stopped ? 'idle' : 'error', runId: undefined })
+    // Primeira resposta: troca o título provisório por um resumo curto (se o usuário não renomeou antes).
+    const cv = stateRef.current?.conversations.find((c) => c.id === convId)
+    if (res.ok && cv?.profileId) rememberConversation(convId)
+    refreshUsage(connection, agent)
+    // Codex não diz o contexto no exec: vem do arquivo da sessão (só local).
+    const sid = stateRef.current?.conversations.find((c) => c.id === convId)?.panes[idx].sessionId
+    if (res.ok && agent.kind === 'codex' && connection.kind === 'local' && sid) api.codexContext(sid).then((r) => {
+      if (r) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, ctx: { used: r.context, window: r.contextWindow } })))
+    })
+    if (res.ok && cv?.autoTitle) {
+      const provisional = cv.title
+      update((st) => mapConv(st, convId, (c) => ({ ...c, autoTitle: false })))
+      api.makeTitle(`Usuário: ${o.userText ?? prompt}\n\nResposta: ${res.text.slice(0, 1500)}`).then((t) => {
+        if (t) update((st) => mapConv(st, convId, (c) => (c.title === provisional ? { ...c, title: t } : c)))
+      })
+    }
+    return { ...res, tools: [...tools.values()] }
+  }, [stateRef, update, appendMsg, setRt])
+  const sendRef = useRef(send)
+  sendRef.current = send
+
+  /** Cota informada por comando (Antigravity): relida depois de cada resposta. */
+  const refreshUsage = (c: Connection, a: AgentDef) => api.fetchUsage(c, a).then((windows) => {
+    if (windows) update((st) => ({ ...st, usage: { ...st.usage, [usageKey(c.id, a.id)]: { ...st.usage[usageKey(c.id, a.id)], windows, plan: 'subscription', updatedAt: Date.now() } } }))
+  }).catch(() => {})
+
+  /** Atualiza o resumo desta conversa na memória do projeto (Claude Haiku, em segundo plano). */
+  const rememberConversation = (convId: string) => {
+    const c = stateRef.current?.conversations.find((x) => x.id === convId)
+    if (!c?.profileId) return
+    const transcript = conversationText(stateRef.current!, c).slice(-6000)
+    api.makeSummary(transcript).then((summary) => {
+      if (summary) update((st) => ({ ...st, profiles: st.profiles.map((p) => (p.id !== c.profileId ? p
+        : { ...p, memory: [...(p.memory ?? []).filter((m) => m.convId !== convId), { convId, title: st.conversations.find((x) => x.id === convId)?.title ?? c.title, summary, updatedAt: Date.now() }] })) }))
+    })
+  }
+
+  const stop = useCallback((convId: string) => {
+    cancelled.current.add(convId)
+    for (const idx of [0, 1] as const) { const r = runIds.current[paneKey(convId, idx)]; if (r) api.stop(r) }
+  }, [])
+
+  const answer = useCallback((convId: string, idx: 0 | 1, msgId: string, part: Extract<Part, { k: 'perm' }>, allow: boolean) => {
+    api.answerPermission(part.runId, part.requestId, allow)
+    update((s) => mapPane(s, convId, idx, (p) => mapMsg(p, msgId, (m) => ({ ...m,
+      parts: m.parts.map((x) => (x.k === 'perm' && x.requestId === part.requestId ? { ...x, state: allow ? 'allowed' : 'denied' } : x)) }))))
+    setRt(paneKey(convId, idx), { status: 'tool' })
+  }, [update, setRt])
+
+  const appMsg = useCallback((convId: string, idx: 0 | 1, parts: Part[], error?: string) =>
+    appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts, status: error ? 'error' : 'done', error: error ? { message: error } : undefined }), [appendMsg])
+
+  const runCheck = useCallback(async (convId: string, idx: 0 | 1, profile: Profile): Promise<CmdResult> => {
+    const s = stateRef.current!
+    const conv = s.conversations.find((c) => c.id === convId)!
+    const connection = s.connections.find((c) => c.id === conv.connectionId)!
+    const k = paneKey(convId, idx)
+    setRt(k, { status: 'tool' })
+    const r = await api.shell(connection, conv.path, profile.testCommand, profile.testTimeoutSec || 600)
+    setRt(k, { status: 'idle' })
+    const ok = r.code === 0 && !r.timedOut
+    appMsg(convId, idx, [{ k: 'check', ok, durationMs: r.durationMs,
+      title: r.timedOut ? `Teste excedeu ${profile.testTimeoutSec}s · ${profile.testCommand}` : `Teste ${ok ? 'passou' : `falhou (código ${r.code})`} · ${profile.testCommand}`,
+      output: (r.stdout + (r.stderr ? `\n--- stderr ---\n${r.stderr}` : '')).trim() }])
+    return r
+  }, [stateRef, setRt, appMsg])
+
+  /** Fluxo em Equipe: coordenar → implementar → testar → revisar, com novas tentativas. */
+  const runTeam = useCallback(async (convId: string, goal: string, attachments?: string[]) => {
+    cancelled.current.delete(convId)
+    const s0 = stateRef.current!
+    const conv0 = s0.conversations.find((c) => c.id === convId)!
+    const profile = s0.profiles.find((p) => p.id === conv0.profileId)
+    const ci = conv0.coordinator, ii = (1 - ci) as 0 | 1
+    const name = (i: 0 | 1) => s0.agents.find((a) => a.id === conv0.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
+    const coordKind = s0.agents.find((a) => a.id === conv0.panes[ci].agentId)?.kind
+    // Um escritor por pasta: a coordenadora trabalha sem poder editar.
+    const readOnly = coordKind === 'claude' ? 'dontAsk' : coordKind === 'codex' ? 'read-only' : undefined
+    const maxRounds = Math.max(1, profile?.maxRounds || 3)
+    const ctx = [profile?.instructions && `Instruções do projeto:\n${profile.instructions}`, profile?.criteria && `Critério de conclusão:\n${profile.criteria}`].filter(Boolean).join('\n\n')
+    const phase = (p: string, round = 0) => setTeam((t) => ({ ...t, [convId]: { phase: p, round } }))
+    const halt = (reason: string, error = true) => {
+      for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: reason }], error ? reason : undefined)
+      setTeam((t) => { const n = { ...t }; delete n[convId]; return n })
+    }
+    const aborted = () => cancelled.current.has(convId)
+    const failed = (r: RunResult, who: string) => r.stopped || aborted() ? 'Execução em equipe cancelada.' : `Pausado: ${who} não concluiu a etapa. ${r.error ?? ''}`.trim()
+
+    update((s) => mapConv(s, convId, (c) => ({ ...c, ...(c.title === 'Nova conversa' ? { title: goal.slice(0, 60), autoTitle: true } : {}) })))
+    for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: `Equipe: ${name(ci)} coordena, ${name(ii)} implementa` }])
+
+    phase('Coordenando')
+    const plan = await send(convId, ci, [
+      `Você é a COORDENADORA E REVISORA de uma equipe de duas IAs no app Volitt. A outra IA (${name(ii)}) é a IMPLEMENTADORA: ela trabalha na pasta do projeto e faz as mudanças. Você não edita arquivos, mas pode lê-los.`,
+      `Objetivo do usuário:\n${goal}`, ctx,
+      'Seja breve. Escreva para a implementadora só o necessário: numa tarefa simples, uma instrução curta basta; detalhe apenas tarefas grandes. Não repita o objetivo nem explique o processo. Termine com este bloco, em JSON válido:',
+      '```handoff\n{"objetivo": "...", "instrucoes": ["..."], "criterios": ["como saber que terminou"]}\n```'
+    ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, userText: goal, attachments })
+    if (!plan.ok || aborted()) return halt(failed(plan, name(ci)))
+    let handoff = extractBlock(plan.text, 'handoff') ?? { objetivo: goal, instrucoes: [plan.text], criterios: [] }
+
+    let corrections: string[] = []
+    for (let round = 1; round <= maxRounds; round++) {
+      const task = formatHandoff(handoff, corrections)
+      appMsg(convId, ci, [{ k: 'handoff', dir: 'out', peer: name(ii), title: corrections.length ? `Correções enviadas (rodada ${round})` : 'Tarefa encaminhada', body: task }])
+      phase('Implementando', round)
+      const impl = await send(convId, ii, [
+        `Você é a IMPLEMENTADORA de uma equipe de duas IAs no app Volitt. A coordenadora (${name(ci)}) enviou esta tarefa. Trabalhe na pasta atual.`,
+        task, ctx,
+        'Execute direto: não crie plano, não peça confirmação e não faça perguntas. Se algo for ambíguo, escolha a opção mais razoável. Responda curto, só com o que a tarefa pede.',
+        'Só se você alterou arquivos ou rodou comandos, acrescente no fim este bloco (o app o lê à parte; ele não conta como parte da resposta pedida):',
+        '```report\n{"alteracoes": ["arquivo: o que mudou"], "testes": ["o que rodou e o resultado"], "pendencias": []}\n```'
+      ].filter(Boolean).join('\n\n'), { from: 'peer', peer: name(ci), userText: task })
+      if (!impl.ok || aborted()) return halt(failed(impl, name(ii)))
+      const report = extractBlock(impl.text, 'report')
+
+      let check: CmdResult | undefined
+      if (profile?.testCommand) {
+        phase('Testando', round)
+        check = await runCheck(convId, ii, profile)
+        if (aborted()) return halt('Execução em equipe cancelada.')
+      }
+      const diff = await gitDiff(stateRef.current!, convId)
+
+      phase('Revisando', round)
+      const evidence = [
+        `Resposta final da implementadora:\n${stripBlocks(impl.text).slice(-3000)}`,
+        report && `Relatório estruturado:\n${JSON.stringify(report, null, 2)}`,
+        formatTools(impl.tools ?? []),
+        check && `Teste configurado (${profile!.testCommand}): ${check.timedOut ? 'excedeu o tempo limite' : `código ${check.code}`}\n${(check.stdout + '\n' + check.stderr).trim().slice(-3000)}`,
+        diff && `Alterações na pasta (git):\n${diff}`
+      ].filter(Boolean).join('\n\n')
+      appMsg(convId, ii, [{ k: 'handoff', dir: 'out', peer: name(ci), title: 'Resultado devolvido para revisão', body: report ? formatReport(report) : impl.text.slice(-1500) }])
+      const review = await send(convId, ci, [
+        `Revise o trabalho da implementadora (${name(ii)}) para o objetivo:\n${handoff.objetivo ?? goal}`,
+        `Critérios:\n${(handoff.criterios ?? []).map((c: string) => `- ${c}`).join('\n') || '(não definidos)'}`,
+        evidence,
+        'As saídas de ferramentas acima foram capturadas pelo app direto do CLI da implementadora: valem como evidência real. Aprove quando o objetivo foi atendido. Peça correção só se o resultado estiver errado ou incompleto; formato, ausência de relatório ou texto a mais nunca são motivo. Seja breve: no máximo 3 frases antes do bloco. Termine com este bloco, em JSON válido:',
+        '```review\n{"decisao": "aprovado" ou "corrigir", "correcoes": ["..."], "evidencias": ["o que comprova a conclusão"]}\n```'
+      ].join('\n\n'), { modeOverride: readOnly, from: 'peer', peer: name(ii), userText: report ? formatReport(report) : 'Resultado da implementação recebido.' })
+      if (!review.ok || aborted()) return halt(failed(review, name(ci)))
+      const rv = extractBlock(review.text, 'review') ?? { decisao: /\bcorrigir\b/i.test(review.text) ? 'corrigir' : 'aprovado', correcoes: [], evidencias: [] }
+      const approved = String(rv.decisao).toLowerCase().startsWith('aprov') && (!check || (check.code === 0 && !check.timedOut))
+
+      if (approved) {
+        const summary: Part = { k: 'summary', decision: `Concluído na rodada ${round}`, items: [
+          { label: `Decisão de ${name(ci)}`, values: [String(rv.decisao)] },
+          { label: 'Evidências', values: rv.evidencias ?? [] },
+          { label: `Alterações de ${name(ii)}`, values: report?.alteracoes ?? [] },
+          { label: 'Testes', values: [...(report?.testes ?? []), ...(check ? [`${profile!.testCommand}: código ${check.code}`] : [])] },
+          { label: 'Pendências', values: report?.pendencias ?? [] }
+        ].filter((i) => i.values.length) }
+        for (const i of [0, 1] as const) appMsg(convId, i, [summary])
+        setTeam((t) => { const n = { ...t }; delete n[convId]; return n })
+        return
+      }
+      corrections = [...(rv.correcoes ?? []), ...(check && check.code !== 0 ? [`O teste "${profile!.testCommand}" falhou (código ${check.code}). Saída final:\n${(check.stdout + check.stderr).slice(-1500)}`] : [])]
+      if (!corrections.length) corrections = ['A revisão pediu ajustes sem listar itens: confira a resposta da coordenadora.']
+    }
+    halt(`Pausado: limite de ${maxRounds} rodada(s) atingido sem aprovação. Revise os chats e envie novas instruções.`)
+  }, [stateRef, update, send, appMsg, runCheck])
+
+  return { runtime, team, send, stop, answer, runTeam, runCheck, appMsg }
+}
+
+export function extractBlock(text: string, tag: string): any | null {
+  const re = new RegExp('```' + tag + '\\s*\\n([\\s\\S]*?)```', 'g')
+  let m: RegExpExecArray | null, last: string | null = null
+  while ((m = re.exec(text))) last = m[1]
+  if (!last) return null
+  try { return JSON.parse(last) } catch { return null }
+}
+
+/** Remove do texto exibido os blocos de controle que o app já mostra como cartões. */
+export const stripBlocks = (t: string) => t.replace(/```(handoff|report|review)\s*\n[\s\S]*?(```|$)/g, '').trim()
+
+function formatTools(tools: ToolRun[]) {
+  const runs = tools.filter((t) => t.title)
+  if (!runs.length) return ''
+  let out = 'Ferramentas que a implementadora executou nesta rodada (capturadas pelo próprio app a partir do CLI, não resumidas):'
+  for (const t of runs) {
+    const block = `\n\n[${t.status === 'error' ? 'falhou' : 'ok'}] ${t.title}${t.output ? `\nSaída:\n${t.output.slice(-1200)}` : ''}`
+    if (out.length + block.length > 8000) { out += '\n\n(… demais execuções omitidas)'; break }
+    out += block
+  }
+  return out
+}
+
+const list = (xs: any) => (Array.isArray(xs) && xs.length ? xs.map((x) => `- ${x}`).join('\n') : '')
+function formatHandoff(h: any, corrections: string[]) {
+  return [
+    `Objetivo: ${h.objetivo ?? ''}`,
+    list(h.instrucoes) && `Instruções:\n${list(h.instrucoes)}`,
+    list(h.criterios) && `Critérios de conclusão:\n${list(h.criterios)}`,
+    corrections.length ? `Correções pedidas na revisão:\n${list(corrections)}` : ''
+  ].filter(Boolean).join('\n\n')
+}
+function formatReport(r: any) {
+  return [list(r.alteracoes) && `Alterações:\n${list(r.alteracoes)}`, list(r.testes) && `Testes:\n${list(r.testes)}`, list(r.pendencias) && `Pendências:\n${list(r.pendencias)}`]
+    .filter(Boolean).join('\n\n') || 'Sem detalhes no relatório.'
+}
+
+async function gitDiff(s: AppState, convId: string): Promise<string> {
+  const conv = s.conversations.find((c) => c.id === convId)!
+  const connection = s.connections.find((c) => c.id === conv.connectionId)!
+  const stat = await api.shell(connection, conv.path, 'git --no-pager diff --stat', 20)
+  if (stat.code !== 0 || !stat.stdout.trim()) return ''
+  const full = await api.shell(connection, conv.path, 'git --no-pager diff', 20)
+  return `${stat.stdout.trim()}\n\n${full.stdout.slice(0, 6000)}`
+}
