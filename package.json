@@ -1,0 +1,92 @@
+{
+  "name": "volitt",
+  "productName": "Volitt",
+  "version": "0.1.0",
+  "description": "Two AI coding agents side by side (Claude Code, Codex, Antigravity) in one desktop window, running on your own subscriptions through their official CLIs.",
+  "keywords": [
+    "ai",
+    "agents",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "electron",
+    "desktop",
+    "pair-programming"
+  ],
+  "homepage": "https://github.com/robertjuniu/volitt#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/robertjuniu/volitt.git"
+  },
+  "bugs": {
+    "url": "https://github.com/robertjuniu/volitt/issues"
+  },
+  "main": "out/main/index.js",
+  "author": "Robert Júnior (https://github.com/robertjuniu)",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-strip-types tests/adapters.test.ts",
+    "dist": "electron-vite build && electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "@fontsource-variable/funnel-display": "^5.3.0",
+    "@fontsource-variable/funnel-sans": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/ssh2": "^1.15.6",
+    "@vitejs/plugin-react": "^6.3.1",
+    "dompurify": "^3.5.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^1.87.0",
+    "marked": "^18.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "allowScripts": {
+    "ssh2": false,
+    "electron-winstaller": false
+  },
+  "build": {
+    "appId": "app.volitt.desktop",
+    "productName": "Volitt",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**",
+      "build/icon*",
+      "package.json"
+    ],
+    "npmRebuild": false,
+    "asar": true,
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Volitt"
+    }
+  },
+  "contributors": [
+    "Luis Passos Ramos (https://github.com/LuisPassosRamos)"
+  ]
+}

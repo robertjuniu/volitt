@@ -1,0 +1,9 @@
+node_modules/
+out/
+dist/
+*.log
+
+# Local notes and design drafts (kept out of the public repo)
+briefing-app-desktop-duas-ias.md
+docs/*.html
+docs/*.png
