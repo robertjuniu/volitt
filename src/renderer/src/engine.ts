@@ -12,7 +12,7 @@ export interface Runtime { status: PaneStatus; runId?: string; startedAt?: numbe
 export const paneKey = (convId: string, idx: 0 | 1) => `${convId}:${idx}`
 export const sessionKey = (c: Conversation, p: Pane) => `${c.connectionId}|${p.agentId}|${p.cwd ?? c.path}`
 
-function applyEvent(m: Msg, ev: AgentEvent, runId: string): Msg {
+export function applyEvent(m: Msg, ev: AgentEvent, runId: string): Msg {
   const parts = [...m.parts]
   const last = parts[parts.length - 1]
   switch (ev.t) {
@@ -95,7 +95,7 @@ const handoffText = (h: NonNullable<Pane['handoff']>) =>
   [h.intro ?? `Você assumiu este lado da conversa no lugar de ${h.from}.`, h.summary && `Resumo do que já foi feito aqui:\n${h.summary}`, h.recent && `Últimas mensagens antes da troca:\n${h.recent}`].filter(Boolean).join('\n\n')
 
 /** O que este lado ainda não viu: falas do outro lado desde a última vez e resumos novos de outras conversas do mesmo projeto. */
-function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
+export function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
   const pane = c.panes[idx], other = c.panes[1 - idx]
   const oname = s.agents.find((a) => a.id === other.agentId)?.name ?? 'o outro agente'
   let peer = other.messages.filter((m) => m.ts > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
@@ -398,7 +398,7 @@ export function extractBlock(text: string, tag: string): any | null {
 /** Remove do texto exibido os blocos de controle que o app já mostra como cartões. */
 export const stripBlocks = (t: string) => t.replace(/```(handoff|report|review)\s*\n[\s\S]*?(```|$)/g, '').trim()
 
-function formatTools(tools: ToolRun[]) {
+export function formatTools(tools: ToolRun[]) {
   const runs = tools.filter((t) => t.title)
   if (!runs.length) return ''
   let out = 'Ferramentas que a implementadora executou nesta rodada (capturadas pelo próprio app a partir do CLI, não resumidas):'
@@ -411,7 +411,7 @@ function formatTools(tools: ToolRun[]) {
 }
 
 const list = (xs: any) => (Array.isArray(xs) && xs.length ? xs.map((x) => `- ${x}`).join('\n') : '')
-function formatHandoff(h: any, corrections: string[]) {
+export function formatHandoff(h: any, corrections: string[]) {
   return [
     `Objetivo: ${h.objetivo ?? ''}`,
     list(h.instrucoes) && `Instruções:\n${list(h.instrucoes)}`,
@@ -419,12 +419,12 @@ function formatHandoff(h: any, corrections: string[]) {
     corrections.length ? `Correções pedidas na revisão:\n${list(corrections)}` : ''
   ].filter(Boolean).join('\n\n')
 }
-function formatReport(r: any) {
+export function formatReport(r: any) {
   return [list(r.alteracoes) && `${t('Alterações')}:\n${list(r.alteracoes)}`, list(r.testes) && `${t('Testes')}:\n${list(r.testes)}`, list(r.pendencias) && `${t('Pendências')}:\n${list(r.pendencias)}`]
     .filter(Boolean).join('\n\n') || t('Sem detalhes no relatório.')
 }
 
-async function gitDiff(s: AppState, convId: string): Promise<string> {
+export async function gitDiff(s: AppState, convId: string): Promise<string> {
   const conv = s.conversations.find((c) => c.id === convId)!
   const connection = s.connections.find((c) => c.id === conv.connectionId)!
   const stat = await api.shell(connection, conv.path, 'git --no-pager diff --stat', 20)
