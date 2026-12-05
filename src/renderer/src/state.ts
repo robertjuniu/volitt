@@ -22,6 +22,8 @@ export interface Msg {
   peer?: string
   parts: Part[]
   ts: number
+  /** Quando a resposta do agente terminou. O contexto compartilhado usa esse horário, porque o texto muda até o fim. */
+  doneAt?: number
   status?: 'streaming' | 'done' | 'error' | 'stopped'
   error?: { message: string; kind?: string }
   meta?: { model?: string; input?: number; output?: number; costUSD?: number; durationMs?: number }

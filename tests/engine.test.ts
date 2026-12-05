@@ -179,6 +179,13 @@ describe('shareContext', () => {
     assert.equal(shareContext(makeState(), conv(), 1), `${PEER}\nUsuário para Claude CLI: Pergunta para A\n\nClaude CLI: Resposta de A`)
   })
 
+  test('resposta que começou antes de peerSeenAt e terminou depois entra (doneAt vale mais que ts)', () => {
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30 })]), makePane('codex', [], { peerSeenAt: 20 })] })
+    assert.equal(shareContext(makeState(), c, 1), `${PEER}\nClaude CLI: Resposta longa de A`)
+    c.panes[1].peerSeenAt = 30
+    assert.equal(shareContext(makeState(), c, 1), '')
+  })
+
   test('nada novo do outro lado dá texto vazio; as falas do próprio lado nunca entram', () => {
     assert.equal(shareContext(makeState(), conv(20), 1), '')
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)
@@ -365,7 +372,7 @@ describe('send com contexto compartilhado', () => {
     assert.match(lastPrompt(), /Mensagem do usuário para você:\nPergunta para B$/)
   })
 
-  test('B envia enquanto A responde e depois recebe a resposta final de A', { todo: 'CON-01' }, async (t) => {
+  test('B envia enquanto A responde e depois recebe a resposta final de A', async (t) => {
     let clock = 1000
     t.mock.method(Date, 'now', () => clock)
     let finishA = () => {}

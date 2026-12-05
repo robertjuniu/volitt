@@ -98,7 +98,8 @@ const handoffText = (h: NonNullable<Pane['handoff']>) =>
 export function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
   const pane = c.panes[idx], other = c.panes[1 - idx]
   const oname = s.agents.find((a) => a.id === other.agentId)?.name ?? 'o outro agente'
-  let peer = other.messages.filter((m) => m.ts > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
+  // Uma resposta que terminou depois do último envio deste lado entra de novo, já completa, mesmo tendo começado antes.
+  let peer = other.messages.filter((m) => (m.doneAt ?? m.ts) > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
     .map((m) => (m.from === 'user' ? `Usuário para ${oname}: ${textOf(m)}` : `${oname}: ${textOf(m)}`)).join('\n\n')
   if (peer.length > 8000) peer = '…' + peer.slice(-8000)
   const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
@@ -213,6 +214,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     // O evento 'done' pode chegar depois da resposta do IPC; garantimos o fim da mensagem aqui.
     queue.push({ t: 'done', ok: res.ok, stopped: !!res.stopped })
     cancelAnimationFrame(frame); flush()
+    update((st) => mapPane(st, convId, idx, (p) => mapMsg(p, replyId, (m) => ({ ...m, doneAt: Date.now() }))))
     if (res.ok) markSeen()
     if (runIds.current[k] === runId) delete runIds.current[k]
     // O modelo do config do CLI pode não existir na conta (ex.: Codex com ChatGPT): troca uma vez por um modelo liberado.
