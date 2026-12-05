@@ -395,7 +395,7 @@ export default function App() {
           <div className="team-banner" role="status">
             <Users size={14} />
             <span className="steps">{phases.filter((p) => p !== 'Testando' || profile?.testCommand).map((p, i) => <span key={p}>{i > 0 && <ArrowRight size={11} style={{ margin: '0 4px', verticalAlign: -1 }} />}<span className={teamRun.phase === p ? 'on' : ''}>{t(p)}</span></span>)}</span>
-            {teamRun.round > 0 && <span className="muted">· rodada {teamRun.round} de {profile?.maxRounds ?? 3}</span>}
+            {teamRun.round > 0 && <span className="muted">· {t('rodada {n} de {max}', { n: teamRun.round, max: profile?.maxRounds ?? 3 })}</span>}
             <span className="grow" />
             <button className="btn ghost" style={{ height: 26 }} onClick={() => engine.stop(conv.id)}><Square size={11} fill="currentColor" />{t('Cancelar equipe')}</button>
           </div>

@@ -129,7 +129,7 @@ export function ProjectDialog({ state, initial, onSave, onDelete, onClose }: {
           </div>
           <div className="suggest-row">
             <button className="btn sm-btn" onClick={suggest} disabled={suggesting} title={t('A IA escolhe modelo e esforço de cada lado para este projeto')}>
-              {suggesting ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}Sugerir modelos com IA</button>
+              {suggesting ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}{t('Sugerir modelos com IA')}</button>
             {why && <span className="muted">{why}</span>}
           </div>
 

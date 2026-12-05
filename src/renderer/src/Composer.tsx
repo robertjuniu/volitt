@@ -267,7 +267,7 @@ function UsageDetail({ agent, side, usage }: { agent: AgentDef; side: 0 | 1; usa
               <div className="reset">{w.resetsAt ? fmtIn(w.resetsAt) : t('sem uso')}</div>
             </div>))}</div>
         : <div className="na-note">{caps.quota ? t('Aparece após a primeira mensagem.') : t('Este CLI não informa a cota.')}</div>}
-      {r && <div className="run">Última: {fmtTokens(r.input)} entrada · {fmtTokens(r.output)} saída{r.durationMs ? ` · ${fmtDur(r.durationMs)}` : ''}
+      {r && <div className="run">{t('Última: {in} entrada · {out} saída', { in: fmtTokens(r.input), out: fmtTokens(r.output) })}{r.durationMs ? ` · ${fmtDur(r.durationMs)}` : ''}
         {usage?.plan === 'api' && r.costUSD != null && <> · US$ {r.costUSD.toFixed(4)}</>}</div>}
     </div>
   )

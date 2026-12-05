@@ -182,7 +182,7 @@ const Message = memo(function Message({ m, side, agentName, showThinking, peerNa
       {m.status === 'done' && m.meta && (
         <div className="meta">
           {m.meta.model && <span>{modelLabel(m.meta.model)}</span>}
-          {m.meta.input != null && <span>{fmtTokens(m.meta.input)} entrada · {fmtTokens(m.meta.output)} saída</span>}
+          {m.meta.input != null && <span>{t('{in} entrada · {out} saída', { in: fmtTokens(m.meta.input), out: fmtTokens(m.meta.output) })}</span>}
           {m.meta.durationMs != null && <span>{fmtDur(m.meta.durationMs)}</span>}
         </div>
       )}

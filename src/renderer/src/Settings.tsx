@@ -222,7 +222,7 @@ function SshCard(p: Props & { c: Connection }) {
               <button className="btn ghost" onClick={() => set({ hostFingerprint: undefined })} title={t('Use só se você reinstalou o servidor')}>{t('Esquecer')}</button></div></div>
         )}
         <div className="inline" style={{ marginTop: 4 }}>
-          <button className="btn primary" onClick={run} disabled={test?.busy || !c.host || !c.user}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}Testar conexão</button>
+          <button className="btn primary" onClick={run} disabled={test?.busy || !c.host || !c.user}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Testar conexão')}</button>
           {test && !test.busy && <span style={{ fontSize: 12.5, color: test.ok ? 'var(--ok)' : 'var(--err)', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
             {test.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}{test.msg}</span>}
         </div>
@@ -323,7 +323,7 @@ function HistoryTab(p: Props) {
       <div className="section">
         <h4>{t('Limpeza')}</h4>
         {!confirm
-          ? <button className="btn danger" disabled={!archived.length} onClick={() => setConfirm(true)}><Trash2 size={14} />Excluir {archived.length} arquivada(s)</button>
+          ? <button className="btn danger" disabled={!archived.length} onClick={() => setConfirm(true)}><Trash2 size={14} />{t('Excluir {n} arquivada(s)', { n: archived.length })}</button>
           : <div className="inline"><span style={{ fontSize: 13 }}><AlertCircle size={14} style={{ verticalAlign: -2, color: 'var(--err)' }} /> {t('Não dá para desfazer. Confirmar?')}</span>
               <button className="btn danger" onClick={() => { p.update((s) => ({ ...s, conversations: s.conversations.filter((c) => !c.archived) })); setConfirm(false) }}>{t('Excluir')}</button>
               <button className="btn" onClick={() => setConfirm(false)}>{t('Cancelar')}</button></div>}
