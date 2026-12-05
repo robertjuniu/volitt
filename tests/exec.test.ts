@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { localDir, resumeArgs, runCli, shq } from '../src/main/exec.ts'
-import type { Connection } from '../src/shared/types.ts'
+import type { AgentDef, Connection } from '../src/shared/types.ts'
 
 const local: Connection = { id: 'local', name: 'Este computador', kind: 'local' }
 
@@ -54,7 +54,7 @@ describe('localDir', () => {
     for (const p of ['', 'C:/a/~/b', '~user/x', 'x~/y']) assert.equal(localDir(p), p)
   })
 
-  test('~\\ no começo também vira a pasta do usuário', { todo: 'EXE-05' }, () => {
+  test('~\\ no começo também vira a pasta do usuário', () => {
     assert.equal(localDir('~\\x'), `${homedir()}\\x`)
   })
 })
@@ -77,11 +77,23 @@ describe('runCli com .cmd numa pasta com espaço', { skip: process.platform !== 
     assert.deepEqual(JSON.parse(r.stdout), ['a&echo X'])
   })
 
-  test('runCli entrega a&echo X literal ao .cmd e não executa nada a mais', { todo: 'EXE-01' }, async (t) => {
+  test('runCli entrega a&echo X literal ao .cmd e não executa nada a mais', async (t) => {
     const cmd = fakeCmd(t)
     const r = await runCli(local, { id: 'fake', name: 'Fake', kind: 'plain', command: cmd, args: [] }, ['a&echo X'], 20000)
     assert.doesNotMatch(r.stdout, /^X\r?$/m, 'o "echo X" injetado foi executado')
     assert.equal(r.code, 0, r.stderr)
     assert.deepEqual(JSON.parse(r.stdout), ['a&echo X'])
+  })
+
+  test('aspas, %VAR%, \\ no fim e argumento vazio também chegam literais; quebra de linha é recusada', async (t) => {
+    const cmd = fakeCmd(t)
+    const fake: AgentDef = { id: 'fake', name: 'Fake', kind: 'plain', command: cmd, args: [] }
+    const args = ['a"&echo X&"', '%PATH%', '100%', 'C:\\dir\\', 'model_reasoning_effort="low"', 'https://x.test/?a=1&b=%7B', '']
+    const r = await runCli(local, fake, args, 20000)
+    assert.equal(r.code, 0, r.stderr)
+    assert.deepEqual(JSON.parse(r.stdout), args)
+    const nl = await runCli(local, fake, ['a\r\necho X'], 20000)
+    assert.notEqual(nl.code, 0)
+    assert.doesNotMatch(nl.stdout, /X/)
   })
 })
