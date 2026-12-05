@@ -22,6 +22,8 @@ export async function runAgent(req: RunRequest, emit: Emit): Promise<RunResult> 
     if (ev.t === 'tool' && ev.images?.length) ev = { ...ev, images: ev.images.map(saveImage).filter(Boolean) as string[] }
     if (ev.t === 'text') text += ev.delta
     if (ev.t === 'session') sessionId = ev.sessionId
+    // Depois de Parar, o CLI costuma responder com erro de interrupção: não é falha, a mensagem já mostra "Interrompido".
+    if (ev.t === 'error' && stopped) return
     if (ev.t === 'error') error = ev.message
     emit(ev)
   }
@@ -58,7 +60,7 @@ async function runProcess(req: RunRequest, prompt: string, emit: Emit, markStopp
   const proc: Proc = await spawnProc(req.connection, req.agent.command, args, req.cwd)
   const parse = createParser(kind)
   const rawPerms = new Map<string, any>()
-  let gotResult = false, parsedError = false, stderr = ''
+  let gotResult = false, parsedError = false, stderr = '', wasStopped = false
 
   const send = (obj: unknown) => proc.write(JSON.stringify(obj) + '\n')
   proc.onLine((line) => {
@@ -82,7 +84,7 @@ async function runProcess(req: RunRequest, prompt: string, emit: Emit, markStopp
 
   active.set(req.runId, {
     stop: () => {
-      markStopped()
+      markStopped(); wasStopped = true
       if (kind === 'claude') send({ type: 'control_request', request_id: `int-${Date.now()}`, request: { subtype: 'interrupt' } })
       setTimeout(() => proc.kill(), kind === 'claude' ? 2500 : 0)
     },
@@ -104,7 +106,8 @@ async function runProcess(req: RunRequest, prompt: string, emit: Emit, markStopp
   if (code === 97) throw new Error(stderr.trim() || t('Pasta não encontrada: {path}', { path: req.cwd }))
   if (code === 127) throw Object.assign(new Error(t('"{cmd}" não foi encontrado na conexão {conn}.', { cmd: req.agent.command, conn: req.connection.name })), { missing: true })
   // O erro que o CLI informou na saída vale mais que o stderr (que pode ter avisos de plugins, MCP etc.).
-  if (!gotResult && !parsedError && code !== 0 && code !== null) {
+  // Parado pelo usuário: a saída com erro é efeito da interrupção, não um problema (a mensagem já mostra "Interrompido").
+  if (!wasStopped && !gotResult && !parsedError && code !== 0 && code !== null) {
     const msg = stderr.trim().split('\n').slice(-6).join('\n') || t('O processo terminou com código {code}.', { code: code ?? '' })
     emit({ t: 'error', message: msg, kind: classifyError(msg) })
   } // Com sucesso, o stderr é só ruído da CLI (avisos de plugins, MCP, config): não mostramos.
