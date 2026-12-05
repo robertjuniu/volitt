@@ -102,9 +102,10 @@ describe('formatTools', () => {
     assert.doesNotMatch(out, /passo 6/)
   })
 
-  test('execução ainda em andamento não aparece como [ok]', { todo: 'EQP-10' }, () => {
+  test('execução ainda em andamento não aparece como [ok]', () => {
     const out = formatTools([{ title: 'Comando · npm test', status: 'running' }])
     assert.doesNotMatch(out, /\[ok\] Comando · npm test/)
+    assert.equal(out, `${HEADER}\n\n[sem resultado] Comando · npm test`)
   })
 })
 
@@ -179,6 +180,13 @@ describe('shareContext', () => {
     assert.equal(shareContext(makeState(), conv(), 1), `${PEER}\nUsuário para Claude CLI: Pergunta para A\n\nClaude CLI: Resposta de A`)
   })
 
+  test('resposta que começou antes de peerSeenAt e terminou depois entra (doneAt vale mais que ts)', () => {
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30 })]), makePane('codex', [], { peerSeenAt: 20 })] })
+    assert.equal(shareContext(makeState(), c, 1), `${PEER}\nClaude CLI: Resposta longa de A`)
+    c.panes[1].peerSeenAt = 30
+    assert.equal(shareContext(makeState(), c, 1), '')
+  })
+
   test('nada novo do outro lado dá texto vazio; as falas do próprio lado nunca entram', () => {
     assert.equal(shareContext(makeState(), conv(20), 1), '')
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)
@@ -207,10 +215,13 @@ describe('gitDiff', () => {
   const result = (stdout: string, code = 0): CmdResult => ({ code, stdout, stderr: '', timedOut: false, durationMs: 1 })
   const state = () => makeState({ conversations: [makeConv({ path: 'C:/projeto' })] })
 
-  test('stat vazio dá texto vazio e não pede o diff completo', async () => {
+  const LS_NEW = 'git -c core.quotePath=false ls-files --others --exclude-standard'
+
+  test('stat vazio e nada fora do git dá texto vazio e não pede o diff completo', async () => {
     respond('shell', async () => result('  \n'))
     assert.equal(await gitDiff(state(), 'c1'), '')
-    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]), [['local', 'C:/projeto', 'git --no-pager diff --stat', 20]])
+    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]),
+      [['local', 'C:/projeto', 'git --no-pager diff --stat', 20], ['local', 'C:/projeto', LS_NEW, 20]])
   })
 
   test('git com erro dá texto vazio', async () => {
@@ -219,16 +230,33 @@ describe('gitDiff', () => {
   })
 
   test('junta o stat e o diff, cortando o diff em 6000 caracteres', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : 'd'.repeat(7000)))
+    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : command === LS_NEW ? '' : 'd'.repeat(7000)))
     assert.equal(await gitDiff(state(), 'c1'), `soma.ts | 2 +-\n 1 file changed\n\n${'d'.repeat(6000)}`)
-    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', 'git --no-pager diff'])
+    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', LS_NEW, 'git --no-pager diff'])
   })
 
-  test('usa a pasta do painel implementador quando ele tem pasta própria', { todo: 'EQP-02' }, async () => {
+  test('arquivo novo no SSH: nome com aspas simples vai escapado para o sh e nada passa por git add', async () => {
+    const ssh = { id: 'vps', name: 'VPS', kind: 'ssh' as const }
+    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? "it's.ts\n" : command.includes('--no-index') ? '+novo\n' : ''))
+    const s = makeState({ connections: [ssh], conversations: [makeConv({ connectionId: 'vps', path: '/srv/app' })] })
+    assert.equal(await gitDiff(s, 'c1'), "Arquivos novos, fora do git:\n it's.ts\n\n+novo\n")
+    const commands = callsTo('shell').map((a) => a[2])
+    assert.deepEqual(commands, ['git --no-pager diff --stat', LS_NEW, "git --no-pager diff --no-index -- /dev/null 'it'\\''s.ts'"])
+    assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
+  })
+
+  test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
     respond('shell', async () => result(''))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 0, panes: [makePane('claude'), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex'])
+    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex', 'C:/projeto-wt/codex'])
+  })
+
+  test('com a coordenação no lado B, a pasta própria do lado A é a do diff', async () => {
+    respond('shell', async () => result(''))
+    const conv = makeConv({ path: 'C:/projeto', coordinator: 1, panes: [makePane('claude', [], { cwd: 'C:/projeto-wt/claude' }), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
+    await gitDiff(makeState({ conversations: [conv] }), conv.id)
+    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/claude', 'C:/projeto-wt/claude'])
   })
 })
 
@@ -247,7 +275,7 @@ describe('gitDiff com git de verdade', () => {
       const r = spawnSync(command, { cwd, shell: true, encoding: 'utf8' })
       return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, durationMs: 0 }
     })
-    return { dir, state: makeState({ conversations: [makeConv({ path: dir })] }) }
+    return { dir, git, state: makeState({ conversations: [makeConv({ path: dir })] }) }
   }
 
   test('arquivo rastreado alterado aparece no stat e no diff', async (t) => {
@@ -258,10 +286,16 @@ describe('gitDiff com git de verdade', () => {
     assert.match(out, /^\+export const soma = \(a: number, b: number\) => a \+ b$/m)
   })
 
-  test('arquivo novo, ainda fora do git, entra no diff', { todo: 'EQP-03' }, async (t) => {
-    const { dir, state } = repo(t)
+  test('arquivo novo, ainda fora do git, entra no diff sem mexer no índice', async (t) => {
+    const { dir, git, state } = repo(t)
     writeFileSync(join(dir, 'novo.ts'), 'export const novo = 1\n')
-    assert.match(await gitDiff(state, 'c1'), /novo\.ts/)
+    writeFileSync(join(dir, '.gitignore'), '*.log\n')
+    writeFileSync(join(dir, 'ignorado.log'), 'não entra\n')
+    const out = await gitDiff(state, 'c1')
+    assert.match(out, /novo\.ts/)
+    assert.match(out, /^\+export const novo = 1$/m)
+    assert.doesNotMatch(out, /ignorado|não entra/)
+    assert.equal(git('status', '--porcelain').toString(), '?? .gitignore\n?? novo.ts\n')
   })
 })
 
@@ -365,7 +399,7 @@ describe('send com contexto compartilhado', () => {
     assert.match(lastPrompt(), /Mensagem do usuário para você:\nPergunta para B$/)
   })
 
-  test('B envia enquanto A responde e depois recebe a resposta final de A', { todo: 'CON-01' }, async (t) => {
+  test('B envia enquanto A responde e depois recebe a resposta final de A', async (t) => {
     let clock = 1000
     t.mock.method(Date, 'now', () => clock)
     let finishA = () => {}
@@ -389,8 +423,8 @@ describe('send com contexto compartilhado', () => {
   })
 
   // Visto no app: o Codex falhou por cota e, no envio seguinte, B disse que não havia resposta do outro agente.
-  // Hoje o send marca peerSeenAt (e memSeenAt) antes de rodar, então um envio que falha consome o contexto.
-  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', { todo: 'CON-02' }, async (t) => {
+  // O send marcava peerSeenAt (e memSeenAt) antes de rodar, então um envio que falhava consumia o contexto (CON-02).
+  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', async (t) => {
     let clock = 1000
     t.mock.method(Date, 'now', () => clock)
     let failB = true
@@ -409,5 +443,23 @@ describe('send com contexto compartilhado', () => {
     failB = false
     await engine.send(conv.id, 1, 'Primeira para B, de novo', { share: true })
     assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+  })
+
+  test('modelo indisponível: a nova tentativa leva o contexto e, se der certo, ele conta como visto', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    respond('run', async (req, onEvent) => {
+      if (req.paneKey.endsWith(':0')) { onEvent({ t: 'text', delta: 'Resposta final de A' }); return { ok: true, text: 'Resposta final de A' } }
+      return req.model === 'gpt-livre' ? { ok: true, text: 'ok' } : { ok: false, text: '', error: 'model_not_found' }
+    })
+    const conv = makeConv({ title: 'Nova conversa' })
+    const { engine, state } = mountEngine(makeState({ conversations: [conv], learnedModels: { codex: [{ id: 'gpt-livre', label: 'GPT livre' }] } }))
+    await engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    clock = 2000
+    const r = await engine.send(conv.id, 1, 'Pergunta para B', { share: true })
+    assert.equal(r.ok, true)
+    assert.equal(callsTo('run').length, 3)
+    assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+    assert.equal(state().conversations[0].panes[1].peerSeenAt, 2000)
   })
 })

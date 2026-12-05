@@ -122,7 +122,8 @@ const handoffText = (h: NonNullable<Pane['handoff']>) =>
 export function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
   const pane = c.panes[idx], other = c.panes[1 - idx]
   const oname = s.agents.find((a) => a.id === other.agentId)?.name ?? 'o outro agente'
-  let peer = other.messages.filter((m) => m.ts > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
+  // Uma resposta que terminou depois do último envio deste lado entra de novo, já completa, mesmo tendo começado antes.
+  let peer = other.messages.filter((m) => (m.doneAt ?? m.ts) > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
     .map((m) => (m.from === 'user' ? `Usuário para ${oname}: ${textOf(m)}` : `${oname}: ${textOf(m)}`)).join('\n\n')
   if (peer.length > 8000) peer = '…' + peer.slice(-8000)
   const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
@@ -183,10 +184,12 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
       update((st) => mapPane(st, convId, idx, (p) => ({ ...p, messages: p.messages.map((m) => (ids.has(m.id) ? { ...m, status: 'done' } : m)) })))
       o = { ...o, attachments: [...(o.attachments ?? []), ...waiting.flatMap((m) => m.files ?? [])] }
     }
+    const sentAt = Date.now()
     const shared = slash ? '' : [intro, pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx), notes].filter(Boolean).join('\n\n')
     const full = shared ? `${shared}\n\n${o.from === 'peer' ? 'Mensagem para você:' : 'Mensagem do usuário para você:'}\n${prompt}` : prompt
     if (!slash && (pane.handoff || intro)) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined, introduced: true })))
-    if (o.share && !slash) { const now = Date.now(); update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: now, memSeenAt: now }))) }
+    // O contexto compartilhado só conta como visto quando o envio dá certo: se falhar, o próximo envio o leva de novo.
+    const markSeen = () => { if (o.share && !slash) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: sentAt, memSeenAt: sentAt }))) }
     if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }] })
     const replyId = uid()
     appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
@@ -253,13 +256,18 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     // O evento 'done' pode chegar depois da resposta do IPC; garantimos o fim da mensagem aqui.
     queue.push({ t: 'done', ok: res.ok, stopped: !!res.stopped })
     cancelAnimationFrame(frame); flush()
+    update((st) => mapPane(st, convId, idx, (p) => mapMsg(p, replyId, (m) => ({ ...m, doneAt: Date.now() }))))
+    if (res.ok) markSeen()
     if (runIds.current[k] === runId) delete runIds.current[k]
     // O modelo do config do CLI pode não existir na conta (ex.: Codex com ChatGPT): troca uma vez por um modelo liberado.
     const alt = stateRef.current?.learnedModels[agent.id]?.[0]
     if (!res.ok && !res.stopped && !pane.model && !o.modelOverride && alt && /model_not_found|model is not supported|not in .*catalog|unknown model/i.test(res.error ?? '')) {
       update((st) => mapPane(st, convId, idx, (p) => ({ ...p, model: alt.id, messages: p.messages.filter((m) => m.id !== replyId) })))
       appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [{ k: 'text', text: t('Modelo do CLI indisponível na conta. Usando {model}.', { model: alt.label }) }], status: 'done' })
-      return sendRef.current(convId, idx, full, { ...o, share: false, silentUser: true, modelOverride: alt.id })
+      // A nova tentativa já leva o contexto em `full`; se ela der certo, ele conta como visto.
+      const retry = await sendRef.current(convId, idx, full, { ...o, share: false, silentUser: true, modelOverride: alt.id })
+      if (retry.ok) markSeen()
+      return retry
     }
     setRt(k, { status: res.ok ? 'done' : res.stopped ? 'idle' : 'error', runId: undefined })
     // Primeira resposta: troca o título provisório por um resumo curto (se o usuário não renomeou antes).
@@ -466,7 +474,9 @@ export function formatTools(tools: ToolRun[]) {
   if (!runs.length) return ''
   let out = 'Ferramentas que a implementadora executou nesta rodada (capturadas pelo próprio app a partir do CLI, não resumidas):'
   for (const t of runs) {
-    const block = `\n\n[${t.status === 'error' ? 'falhou' : 'ok'}] ${t.title}${t.output ? `\nSaída:\n${t.output.slice(-1200)}` : ''}`
+    // Só 'done' é sucesso. Ainda 'running' quando a rodada acabou quer dizer que o resultado nunca chegou.
+    const label = t.status === 'done' ? 'ok' : t.status === 'error' ? 'falhou' : 'sem resultado'
+    const block = `\n\n[${label}] ${t.title}${t.output ? `\nSaída:\n${t.output.slice(-1200)}` : ''}`
     if (out.length + block.length > 8000) { out += '\n\n(… demais execuções omitidas)'; break }
     out += block
   }
@@ -487,11 +497,30 @@ export function formatReport(r: any) {
     .filter(Boolean).join('\n\n') || t('Sem detalhes no relatório.')
 }
 
+/** Caminho como argumento de comando: aspas simples no sh (SSH e Unix); no cmd do Windows, aspas duplas, recusando % e ". */
+const shellArg = (path: string, posix: boolean) =>
+  posix ? `'${path.replace(/'/g, `'\\''`)}'` : /["%]/.test(path) ? undefined : `"${path}"`
+
 export async function gitDiff(s: AppState, convId: string): Promise<string> {
   const conv = s.conversations.find((c) => c.id === convId)!
   const connection = s.connections.find((c) => c.id === conv.connectionId)!
-  const stat = await api.shell(connection, conv.path, 'git --no-pager diff --stat', 20)
-  if (stat.code !== 0 || !stat.stdout.trim()) return ''
-  const full = await api.shell(connection, conv.path, 'git --no-pager diff', 20)
-  return `${stat.stdout.trim()}\n\n${full.stdout.slice(0, 6000)}`
+  // A implementadora trabalha na pasta própria dela (worktree), quando tem uma: é lá que estão as mudanças.
+  const cwd = conv.panes[1 - conv.coordinator].cwd ?? conv.path
+  const sh = (command: string) => api.shell(connection, cwd, command, 20)
+  const stat = await sh('git --no-pager diff --stat')
+  if (stat.code !== 0) return ''
+  // Arquivos novos não aparecem no git diff. O conteúdo deles vem do diff --no-index, sem git add: o índice do usuário fica como está.
+  const others = await sh('git -c core.quotePath=false ls-files --others --exclude-standard')
+  const news = others.code === 0 ? others.stdout.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim()) : []
+  if (!stat.stdout.trim() && !news.length) return ''
+  let diff = stat.stdout.trim() ? (await sh('git --no-pager diff')).stdout : ''
+  const posix = connection.kind === 'ssh' || api.platform !== 'win32'
+  for (const f of news.slice(0, 10)) {
+    if (diff.length >= 6000) break
+    // Nome entre aspas na saída do git tem caractere de controle, aspas ou barra invertida: fica só na lista.
+    const arg = f.startsWith('"') ? undefined : shellArg(f, posix)
+    if (arg) diff += (diff && !diff.endsWith('\n') ? '\n' : '') + (await sh(`git --no-pager diff --no-index -- /dev/null ${arg}`)).stdout
+  }
+  const listed = news.length ? `Arquivos novos, fora do git:\n${news.slice(0, 50).map((f) => ` ${f}`).join('\n')}${news.length > 50 ? `\n (… e mais ${news.length - 50})` : ''}` : ''
+  return `${[stat.stdout.trim(), listed].filter(Boolean).join('\n')}\n\n${diff.slice(0, 6000)}`
 }

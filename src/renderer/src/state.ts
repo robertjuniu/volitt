@@ -22,6 +22,8 @@ export interface Msg {
   peer?: string
   parts: Part[]
   ts: number
+  /** Quando a resposta do agente terminou. O contexto compartilhado usa esse horário, porque o texto muda até o fim. */
+  doneAt?: number
   /** queued = mensagem do usuário enviada enquanto o agente trabalhava; entra na próxima vez que ele receber algo. */
   status?: 'streaming' | 'done' | 'error' | 'stopped' | 'queued'
   /** Anexos de uma mensagem na fila (entregues junto com ela). */
