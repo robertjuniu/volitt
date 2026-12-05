@@ -1,7 +1,9 @@
 // Hooks de resolução: deixam o Node carregar o código do app como o bundler carrega, sem mudar o código.
 // - import relativo sem extensão ('./state') vira './state.ts', './state.tsx' ou './state/index.ts';
 // - 'electron' vira um stub (o app real só existe dentro do Electron);
-// - .ts do repositório (fora de node_modules) carrega como ESM, sem a heurística de formato do Node.
+// - .ts do repositório (fora de node_modules) carrega como ESM, sem a heurística de formato do Node;
+// - .tsx do repositório para com uma mensagem clara: o type stripping do Node não aceita JSX, então
+//   componentes não carregam nos testes. A busca continua achando o .tsx para o erro nomear o arquivo certo.
 // Precisa de Node >= 22.18 ou >= 23.6: module.registerHooks existe desde 22.15/23.5 e o type stripping
 // vem ligado por padrão desde 22.18/23.6.
 import { statSync } from 'node:fs'
@@ -30,8 +32,11 @@ registerHooks({
     return nextResolve(specifier, context)
   },
   load(url, context, nextLoad) {
-    if (url.startsWith('file:') && url.endsWith('.ts') && !url.includes('/node_modules/')) {
-      return nextLoad(url, { ...context, format: 'module-typescript' })
+    const repo = url.startsWith('file:') && !url.includes('/node_modules/')
+    if (repo && url.endsWith('.ts')) return nextLoad(url, { ...context, format: 'module-typescript' })
+    if (repo && url.endsWith('.tsx')) {
+      throw new Error(`${fileURLToPath(url)}: arquivos .tsx não carregam nos testes, porque o type stripping do Node não aceita JSX. ` +
+        'Teste a lógica a partir de um módulo .ts que não importe componentes.')
     }
     return nextLoad(url, context)
   }
