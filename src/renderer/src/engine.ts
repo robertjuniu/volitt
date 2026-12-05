@@ -411,7 +411,9 @@ export function formatTools(tools: ToolRun[]) {
   if (!runs.length) return ''
   let out = 'Ferramentas que a implementadora executou nesta rodada (capturadas pelo próprio app a partir do CLI, não resumidas):'
   for (const t of runs) {
-    const block = `\n\n[${t.status === 'error' ? 'falhou' : 'ok'}] ${t.title}${t.output ? `\nSaída:\n${t.output.slice(-1200)}` : ''}`
+    // Só 'done' é sucesso. Ainda 'running' quando a rodada acabou quer dizer que o resultado nunca chegou.
+    const label = t.status === 'done' ? 'ok' : t.status === 'error' ? 'falhou' : 'sem resultado'
+    const block = `\n\n[${label}] ${t.title}${t.output ? `\nSaída:\n${t.output.slice(-1200)}` : ''}`
     if (out.length + block.length > 8000) { out += '\n\n(… demais execuções omitidas)'; break }
     out += block
   }

@@ -102,9 +102,10 @@ describe('formatTools', () => {
     assert.doesNotMatch(out, /passo 6/)
   })
 
-  test('execução ainda em andamento não aparece como [ok]', { todo: 'EQP-10' }, () => {
+  test('execução ainda em andamento não aparece como [ok]', () => {
     const out = formatTools([{ title: 'Comando · npm test', status: 'running' }])
     assert.doesNotMatch(out, /\[ok\] Comando · npm test/)
+    assert.equal(out, `${HEADER}\n\n[sem resultado] Comando · npm test`)
   })
 })
 
