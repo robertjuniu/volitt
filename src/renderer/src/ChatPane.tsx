@@ -1,4 +1,5 @@
 import { GitBranch, Minimize2, SquareTerminal, AlertTriangle, ArrowRightLeft, Ban, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Info, KeyRound, Loader2, ShieldCheck, ShieldQuestion, ShieldX, Terminal, X, XCircle } from 'lucide-react'
+import { t } from '../../shared/i18n'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { EFFORT_LABEL, modelLabel } from '../../main/adapters'
 import { isBackstage } from './Activity'
@@ -63,7 +64,7 @@ export function ChatPane(p: Props) {
           : (
             <div className="thread">
               {shown.map((m) => (
-                <Message key={m.id} m={m} side={p.idx} agentName={p.agent?.name ?? 'Agente'} showThinking={p.showThinking}
+                <Message key={m.id} m={m} side={p.idx} agentName={p.agent?.name ?? t('Agente')} showThinking={p.showThinking}
                   peerName={p.peerName} onAnswer={(part, allow) => p.onAnswer(m.id, part, allow)} onLogin={p.onLogin} />
               ))}
             </div>
@@ -77,19 +78,19 @@ function PaneHead(p: Props & { status: PaneStatus; busy: boolean }) {
   const [open, setOpen] = useState(false)
   const btn = useRef<HTMLButtonElement>(null)
   const [, tick] = useState(0)
-  useEffect(() => { if (!p.busy) return; const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t) }, [p.busy])
+  useEffect(() => { if (!p.busy) return; const timer = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(timer) }, [p.busy])
   const elapsed = p.busy && p.runtime?.startedAt ? Math.floor((Date.now() - p.runtime.startedAt) / 1000) : 0
-  const sub = [p.pane.branch && `⑂ ${p.pane.branch.replace(/^volitt\//, '')}`, modelLabel(p.pane.model), p.pane.effort && `esforço ${(EFFORT_LABEL[p.pane.effort] ?? p.pane.effort).toLowerCase()}`].filter(Boolean).join(' · ')
+  const sub = [p.pane.branch && `⑂ ${p.pane.branch.replace(/^volitt\//, '')}`, t(modelLabel(p.pane.model)), p.pane.effort && t('esforço {level}', { level: t(EFFORT_LABEL[p.pane.effort] ?? p.pane.effort).toLowerCase() })].filter(Boolean).join(' · ')
   // Bolinha de estado: verde = pronto, cor do lado pulsando = trabalhando, amarelo = aguardando aprovação, vermelho = problema, cinza = verificando.
   const d = p.detection && p.detection !== 'loading' ? p.detection : undefined
   const broken = d && (!d.found || d.login?.ok === false)
   const cls = p.status === 'perm' ? 'perm' : p.busy ? 'busy' : p.status === 'error' || broken ? 'error' : d ? 'done' : ''
-  const label = p.busy || p.status === 'perm' || p.status === 'error' ? STATUS[p.status] : !d ? 'Verificando' : !d.found ? 'CLI não encontrada' : d.login?.ok === false ? 'Sem login' : 'Pronto'
+  const label = p.busy || p.status === 'perm' || p.status === 'error' ? t(STATUS[p.status]) : !d ? t('Verificando') : !d.found ? t('CLI não encontrada') : d.login?.ok === false ? t('Sem login') : t('Pronto')
   return (
     <header className="pane-head">
-      <button ref={btn} className="agent-btn" onClick={() => setOpen(!open)} aria-expanded={open} disabled={p.busy} title={p.busy ? 'Aguarde a resposta terminar para trocar o agente' : 'Trocar agente'}>
+      <button ref={btn} className="agent-btn" onClick={() => setOpen(!open)} aria-expanded={open} disabled={p.busy} title={p.busy ? t('Aguarde a resposta terminar para trocar o agente') : t('Trocar agente')}>
         <Glyph kind={p.agent?.kind} name={p.agent?.name ?? '?'} side={p.idx} />
-        <span className="lbl"><span className="nm">{p.agent?.name ?? 'Sem agente'}</span><span className="sub">{sub}</span></span>
+        <span className="lbl"><span className="nm">{p.agent?.name ?? t('Sem agente')}</span><span className="sub">{sub}</span></span>
         <ChevronDown size={14} className="muted" />
       </button>
       {p.pane.ctx && <ContextMeter ctx={p.pane.ctx} kind={p.agent?.kind} busy={p.busy} onCompact={p.onCompact} />}
@@ -101,8 +102,8 @@ function PaneHead(p: Props & { status: PaneStatus; busy: boolean }) {
         <OptionList value={p.pane.agentId} options={p.agents.map((a) => ({ id: a.id, label: a.name, hint: `${a.command} ${a.args.join(' ')}`.trim() }))}
           onPick={(id) => { setOpen(false); if (id !== p.pane.agentId) p.onAgent(id) }} />
         <hr />
-        <button className="item" onClick={() => { setOpen(false); p.onTerminal() }}><SquareTerminal size={14} />Abrir no terminal</button>
-        {p.onBranch && <button className="item" onClick={() => { setOpen(false); p.onBranch!() }}><GitBranch size={14} />{p.pane.cwd ? 'Voltar à pasta principal' : 'Trabalhar numa branch separada'}</button>}
+        <button className="item" onClick={() => { setOpen(false); p.onTerminal() }}><SquareTerminal size={14} />{t('Abrir no terminal')}</button>
+        {p.onBranch && <button className="item" onClick={() => { setOpen(false); p.onBranch!() }}><GitBranch size={14} />{p.pane.cwd ? t('Voltar à pasta principal') : t('Trabalhar numa branch separada')}</button>}
       </Popover>
     </header>
   )
@@ -116,12 +117,12 @@ function ContextMeter({ ctx, kind, busy, onCompact }: { ctx: NonNullable<Pane['c
   const level = pct == null ? '' : pct >= 85 ? 'hot' : pct >= 65 ? 'warm' : ''
   return (
     <>
-      <button ref={btn} className={`ctx-btn ${level}`} onClick={() => setOpen(!open)} aria-expanded={open} title="Janela de contexto">
+      <button ref={btn} className={`ctx-btn ${level}`} onClick={() => setOpen(!open)} aria-expanded={open} title={t('Janela de contexto')}>
         <span className="ctx-bar"><i style={{ width: `${pct ?? 0}%` }} /></span>{pct != null ? `${pct}%` : fmtTokens(ctx.used)}
       </button>
       <Popover anchor={btn.current} open={open} onClose={() => setOpen(false)} placement="bottom">
-        <div className="note">{fmtTokens(ctx.used)}{ctx.window ? ` de ${fmtTokens(ctx.window)} tokens` : ' tokens'} na janela de contexto. O CLI compacta sozinho perto do limite.</div>
-        {kind === 'claude' && <button className="item" disabled={busy} onClick={() => { setOpen(false); onCompact() }}><Minimize2 size={14} />Compactar agora</button>}
+        <div className="note">{ctx.window ? t('{used} de {window} tokens na janela de contexto.', { used: fmtTokens(ctx.used), window: fmtTokens(ctx.window) }) : t('{used} tokens na janela de contexto.', { used: fmtTokens(ctx.used) })} {t('O CLI compacta sozinho perto do limite.')}</div>
+        {kind === 'claude' && <button className="item" disabled={busy} onClick={() => { setOpen(false); onCompact() }}><Minimize2 size={14} />{t('Compactar agora')}</button>}
       </Popover>
     </>
   )
@@ -133,15 +134,15 @@ function EmptyPane({ agent, detection, side, onOpenSettings, onLogin }: { agent?
     <div className="empty">
       <div className="inner">
         <div className="big-glyph-wrap" style={{ ['--side' as any]: sideColor(side) }}><Glyph kind={agent?.kind} name={agent?.name ?? '?'} size={52} /></div>
-        <h3>{agent ? `Converse com ${agent.name}` : 'Escolha um agente'}</h3>
-        {detection === 'loading' && <p style={{ marginTop: 12 }}><Loader2 size={13} className="spin" style={{ verticalAlign: -2 }} /> Verificando…</p>}
+        <h3>{agent ? t('Converse com {name}', { name: agent.name }) : t('Escolha um agente')}</h3>
+        {detection === 'loading' && <p style={{ marginTop: 12 }}><Loader2 size={13} className="spin" style={{ verticalAlign: -2 }} /> {t('Verificando…')}</p>}
         {d && !d.found && (
-          <div className="warn"><b>CLI não encontrado</b>{d.error ?? d.hint}
-            <div style={{ marginTop: 8 }}><button className="btn" onClick={onOpenSettings}>Diagnóstico</button></div></div>
+          <div className="warn"><b>{t('CLI não encontrado')}</b>{d.error ?? d.hint}
+            <div style={{ marginTop: 8 }}><button className="btn" onClick={onOpenSettings}>{t('Diagnóstico')}</button></div></div>
         )}
         {d?.found && d.login?.ok === false && (
-          <div className="warn"><b>Login necessário</b>{d.login.label}
-            <div style={{ marginTop: 8 }}><button className="btn" onClick={onLogin}><KeyRound size={14} />Entrar</button></div></div>
+          <div className="warn"><b>{t('Login necessário')}</b>{d.login.label}
+            <div style={{ marginTop: 8 }}><button className="btn" onClick={onLogin}><KeyRound size={14} />{t('Entrar')}</button></div></div>
         )}
       </div>
     </div>
@@ -156,7 +157,7 @@ const Message = memo(function Message({ m, side, agentName, showThinking, peerNa
   if (m.from === 'peer') {
     return (
       <div className="msg">
-        <Relay side={side} title={`Recebido de ${peerName(m.peer)}`} body={m.parts.map((x) => (x.k === 'text' ? x.text : '')).join('\n')} markdown />
+        <Relay side={side} title={t('Recebido de {name}', { name: peerName(m.peer) })} body={m.parts.map((x) => (x.k === 'text' ? x.text : '')).join('\n')} markdown />
       </div>
     )
   }
@@ -175,9 +176,9 @@ const Message = memo(function Message({ m, side, agentName, showThinking, peerNa
   return (
     <div className="msg agent" aria-busy={streaming}>
       {m.parts.map((x, i) => <PartView key={i} part={x} side={side} onAnswer={onAnswer} showThinking={showThinking} caret={streaming && x === last && x.k === 'text'} />)}
-      {streaming && (!last || last.k !== 'text') && <div className="typing" aria-label={`${agentName} está trabalhando`}><i /><i /><i /></div>}
+      {streaming && (!last || last.k !== 'text') && <div className="typing" aria-label={t('{name} está trabalhando', { name: agentName })}><i /><i /><i /></div>}
       {m.error && <ErrorCard error={m.error} onLogin={onLogin} />}
-      {m.status === 'stopped' && <div className="stopped-note"><CircleSlash size={13} /> Interrompido</div>}
+      {m.status === 'stopped' && <div className="stopped-note"><CircleSlash size={13} /> {t('Interrompido')}</div>}
       {m.status === 'done' && m.meta && (
         <div className="meta">
           {m.meta.model && <span>{modelLabel(m.meta.model)}</span>}
@@ -196,7 +197,7 @@ function Relay({ side, title, body, out, markdown }: { side: 0 | 1; title: strin
   return (
     <div className={`relay ${out ? 'out' : 'in'} ${open ? 'open' : ''}`}
       style={{ ['--peer' as any]: sideColor((1 - side) as 0 | 1), ['--dx' as any]: side === 0 ? '-12px' : '12px' }}>
-      <button className="relay-head" aria-expanded={open} onClick={() => setOpen(!open)} title={open ? 'Recolher' : 'Ver tudo'}>
+      <button className="relay-head" aria-expanded={open} onClick={() => setOpen(!open)} title={open ? t('Recolher') : t('Ver tudo')}>
         <ArrowRightLeft size={13} className="arrow" />
         <span className="ttl">{title}</span>
         {!open && <span className="pv">{preview}</span>}
@@ -208,13 +209,13 @@ function Relay({ side, title, body, out, markdown }: { side: 0 | 1; title: strin
 }
 
 function ErrorCard({ error, onLogin }: { error: { message: string; kind?: string }; onLogin: () => void }) {
-  const title = error.kind === 'auth' ? 'Sem login' : error.kind === 'quota' ? 'Limite atingido' : error.kind === 'missing' ? 'CLI não encontrado' : 'Falhou'
-  const fix = error.kind === 'auth' ? '' : error.kind === 'missing' ? 'Veja Ajustes → Agentes.' : ''
+  const title = error.kind === 'auth' ? t('Sem login') : error.kind === 'quota' ? t('Limite atingido') : error.kind === 'missing' ? t('CLI não encontrado') : t('Falhou')
+  const fix = error.kind === 'auth' ? '' : error.kind === 'missing' ? t('Veja Ajustes → Agentes.') : ''
   return (
     <div className={`err-card ${error.kind === 'quota' ? 'quota' : ''}`} role="alert">
       {error.kind === 'auth' ? <KeyRound size={16} /> : error.kind === 'quota' ? <Ban size={16} /> : <XCircle size={16} />}
       <div><b>{title}</b><div className="body">{error.message}{fix && `\n${fix}`}</div>
-        {error.kind === 'auth' && <button className="btn" style={{ marginTop: 8 }} onClick={onLogin}><KeyRound size={14} />Entrar</button>}</div>
+        {error.kind === 'auth' && <button className="btn" style={{ marginTop: 8 }} onClick={onLogin}><KeyRound size={14} />{t('Entrar')}</button>}</div>
     </div>
   )
 }
@@ -224,28 +225,28 @@ function PartView({ part, side, onAnswer, showThinking, caret }: { part: Part; s
   if (part.k === 'tool' || part.k === 'thinking') return null
   switch (part.k) {
     case 'text':
-      { const t = stripBlocks(part.text); return <>{t && <Markdown text={t} />}{caret && <span className="caret" />}</> }
+      { const body = stripBlocks(part.text); return <>{body && <Markdown text={body} />}{caret && <span className="caret" />}</> }
     case 'perm':
       if (part.state !== 'pending') {
         return (
           <Fold className={`perm-done ${part.state}`} head={<>
             <span className={`st-ico ${part.state === 'allowed' ? 'done' : 'error'}`}>{part.state === 'allowed' ? <ShieldCheck size={14} /> : <ShieldX size={14} />}</span>
-            <span className="t">{part.state === 'allowed' ? 'Permitido' : 'Negado'} · <span className="mono">{part.title}</span></span></>}>
+            <span className="t">{part.state === 'allowed' ? t('Permitido') : t('Negado')} · <span className="mono">{part.title}</span></span></>}>
             {part.detail && <pre>{part.detail}</pre>}
           </Fold>
         )
       }
       return (
         <div className={`perm-card ${part.state}`}>
-          <div className="h"><ShieldQuestion size={16} style={{ color: 'var(--warn)' }} />{part.state === 'pending' ? 'O agente pede permissão para:' : 'Pedido de permissão'}</div>
+          <div className="h"><ShieldQuestion size={16} style={{ color: 'var(--warn)' }} />{part.state === 'pending' ? t('O agente pede permissão para:') : t('Pedido de permissão')}</div>
           <div className="mono" style={{ marginTop: 6, fontSize: 12.5 }}>{part.title}</div>
           {part.detail && <pre>{part.detail}</pre>}
           {part.state === 'pending'
             ? <div className="acts">
-                <button className="btn primary" onClick={() => onAnswer(part, true)}><Check size={14} />Permitir</button>
-                <button className="btn" onClick={() => onAnswer(part, false)}><X size={14} />Negar</button>
+                <button className="btn primary" onClick={() => onAnswer(part, true)}><Check size={14} />{t('Permitir')}</button>
+                <button className="btn" onClick={() => onAnswer(part, false)}><X size={14} />{t('Negar')}</button>
               </div>
-            : <div className="res">{part.state === 'allowed' ? 'Permitido por você.' : 'Negado.'}</div>}
+            : <div className="res">{part.state === 'allowed' ? t('Permitido por você.') : t('Negado.')}</div>}
         </div>
       )
     case 'handoff':
@@ -258,14 +259,14 @@ function PartView({ part, side, onAnswer, showThinking, caret }: { part: Part; s
           <Fold defaultOpen={!part.ok} head={<>
             <span className={`st-ico ${part.ok ? 'done' : 'error'}`}>{part.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}</span>
             <Terminal size={13} className="muted" /><span className="t">{part.title}</span><span className="muted">{fmtDur(part.durationMs)}</span></>}>
-            <pre>{part.output || 'Sem saída.'}</pre>
+            <pre>{part.output || t('Sem saída.')}</pre>
           </Fold>
         </div>
       )
     case 'summary':
       return (
         <div className="summary">
-          <h4><CheckCircle2 size={16} />Tarefa em equipe · {part.decision}</h4>
+          <h4><CheckCircle2 size={16} />{t('Tarefa em equipe')} · {part.decision}</h4>
           {part.items.map((it) => (
             <div className="it" key={it.label}><b>{it.label}</b><ul>{it.values.map((v, i) => <li key={i}>{v}</li>)}</ul></div>
           ))}

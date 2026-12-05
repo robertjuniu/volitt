@@ -1,8 +1,10 @@
 import { Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { t } from '../../shared/i18n'
 import { useCallback, useEffect, useState } from 'react'
 import type { AgentDef, Connection } from '../../shared/types'
 import { api, type AppState } from './state'
 import { Glyph, Select } from './ui'
+import { connOptions } from './Settings'
 
 /** Quais CLIs têm gerenciamento de extensões e como falar com cada uma. */
 type Flavor = 'claude' | 'codex' | 'agy'
@@ -27,7 +29,7 @@ function parseCodexMcp(out: string): Mcp[] {
   try {
     return (JSON.parse(out) as any[]).map((m) => ({
       name: m.name, target: m.transport?.url ?? [m.transport?.command, ...(m.transport?.args ?? [])].filter(Boolean).join(' '),
-      status: m.enabled ? 'ok' : 'off', label: m.enabled ? 'Ativo' : 'Desligado', removable: true, enabled: m.enabled
+      status: m.enabled ? 'ok' : 'off', label: m.enabled ? t('Ativo') : t('Desligado'), removable: true, enabled: m.enabled
     }))
   } catch { return [] }
 }
@@ -36,7 +38,7 @@ function parseAgyMcp(out: string): Mcp[] {
   return lines.map((l) => {
     const [name, , status, ...rest] = l.trim().split(/\s{2,}/)
     const on = /enabled/i.test(status ?? '')
-    return { name, target: rest.join(' '), status: on ? 'ok' : 'off', label: on ? 'Ativo' : 'Desligado', removable: true, enabled: on } as Mcp
+    return { name, target: rest.join(' '), status: on ? 'ok' : 'off', label: on ? t('Ativo') : t('Desligado'), removable: true, enabled: on } as Mcp
   }).filter((m) => m.name)
 }
 function parsePlugins(out: string): Plugin[] {
@@ -67,7 +69,7 @@ export function Extensions({ state, detections }: { state: AppState; detections:
   const agents = state.agents.filter((a) => flavorOf(a) && (detections[`${conn.id}:${a.id}`] as any)?.found !== false)
   const [agentId, setAgentId] = useState(agents[0]?.id ?? '')
   const agent = agents.find((a) => a.id === agentId) ?? agents[0]
-  if (!agent) return <div className="section"><p className="desc">Nenhuma CLI com extensões encontrada nesta conexão.</p></div>
+  if (!agent) return <div className="section"><p className="desc">{t('Nenhuma CLI com extensões encontrada nesta conexão.')}</p></div>
   return (
     <>
       <div className="section ext-top">
@@ -78,7 +80,7 @@ export function Extensions({ state, detections }: { state: AppState; detections:
             </button>
           ))}
         </div>
-        {state.connections.length > 1 && <div style={{ width: 200 }}><Select value={conn.id} onChange={setConnId} options={state.connections.map((c) => ({ id: c.id, label: c.name }))} label="Conexão" /></div>}
+        {state.connections.length > 1 && <div style={{ width: 200 }}><Select value={conn.id} onChange={setConnId} options={connOptions(state)} label={t('Conexão')} /></div>}
       </div>
       <AgentExtensions key={`${conn.id}:${agent.id}`} conn={conn} agent={agent} flavor={flavorOf(agent)!} commands={state.cliCommands[agent.id] ?? []} others={agents.filter((a) => a.id !== agent.id)} />
     </>
@@ -115,7 +117,7 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
     if (skillsOk) api.listSkills(flavor).then(setSkills) // local e rápido: não espera os comandos da CLI
     const r = await run(flavor === 'codex' ? ['mcp', 'list', '--json'] : ['mcp', 'list'])
     setMcps(flavor === 'claude' ? parseClaudeMcp(r.stdout) : flavor === 'codex' ? parseCodexMcp(r.stdout) : parseAgyMcp(r.stdout))
-    if (r.code !== 0 && !r.stdout.trim()) setErr((r.stderr || 'Não deu para listar os servidores.').trim().split('\n').pop()!)
+    if (r.code !== 0 && !r.stdout.trim()) setErr((r.stderr || t('Não deu para listar os servidores.')).trim().split('\n').pop()!)
     const p = await run(['plugin', 'list', '--json']); setPlugins(parsePlugins(p.stdout))
   }, [conn.id, agent.id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [load])
@@ -125,20 +127,20 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
     setBusy(key); setErr('')
     const r = await run(args)
     setBusy(null); setArmed(null)
-    if (r.code !== 0) setErr((r.stderr || r.stdout || 'O comando falhou.').trim().split('\n').slice(-2).join(' '))
+    if (r.code !== 0) setErr((r.stderr || r.stdout || t('O comando falhou.')).trim().split('\n').slice(-2).join(' '))
     await load()
     return r.code === 0
   }
   const addMcp = async () => {
-    const n = name.trim(), t = target.trim()
-    if (!n || !t) return
-    if (!(await act('add', mcpAddArgs(flavor, n, t)))) return
+    const n = name.trim(), tgt = target.trim()
+    if (!n || !tgt) return
+    if (!(await act('add', mcpAddArgs(flavor, n, tgt)))) return
     if (everywhere) {
       setBusy('add')
       const fails: string[] = []
-      for (const o of others) { const r = await api.extRun(conn, o, mcpAddArgs(flavorOf(o)!, n, t)); if (r.code !== 0) fails.push(o.name) }
+      for (const o of others) { const r = await api.extRun(conn, o, mcpAddArgs(flavorOf(o)!, n, tgt)); if (r.code !== 0) fails.push(o.name) }
       setBusy(null)
-      if (fails.length) setErr(`Não entrou em: ${fails.join(', ')}.`)
+      if (fails.length) setErr(t('Não entrou em: {list}.', { list: fails.join(', ') }))
     }
     setName(''); setTarget(''); setAdding(false)
   }
@@ -153,58 +155,58 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
         </label>
       )}
       <div className="section">
-        <div className="ext-head"><h4>Servidores MCP</h4>
-          <button className="icon-btn sm" title="Atualizar" aria-label="Atualizar" onClick={() => { setMcps(null); load() }}><RefreshCw size={13} /></button></div>
+        <div className="ext-head"><h4>{t('Servidores MCP')}</h4>
+          <button className="icon-btn sm" title={t('Atualizar')} aria-label={t('Atualizar')} onClick={() => { setMcps(null); load() }}><RefreshCw size={13} /></button></div>
         {err && <p className="desc bad-text">{err}</p>}
-        {mcps === null ? <p className="desc"><Loader2 size={13} className="spin" /> Verificando…</p> : (
+        {mcps === null ? <p className="desc"><Loader2 size={13} className="spin" /> {t('Verificando…')}</p> : (
           <div className="ext-list">
-            {!mcps.length && <div className="ext-empty">Nenhum servidor.</div>}
+            {!mcps.length && <div className="ext-empty">{t('Nenhum servidor.')}</div>}
             {mcps.map((m) => (
               <div key={m.name} className="ext-row">
                 <i className={`state-dot ${m.status === 'ok' ? 'ok' : m.status === 'err' ? 'bad' : ''}`} title={m.label} />
                 <span className="ext-name">{m.name}</span>
-                <span className="ext-sub mono" title={m.target}>{m.status === 'auth' ? 'precisa de login' : m.target}</span>
-                {flavor === 'agy' && <button className={`toggle ${m.enabled ? 'on' : ''}`} role="switch" aria-checked={!!m.enabled} title={m.enabled ? 'Desligar' : 'Ligar'}
+                <span className="ext-sub mono" title={m.target}>{m.status === 'auth' ? t('precisa de login') : m.target}</span>
+                {flavor === 'agy' && <button className={`toggle ${m.enabled ? 'on' : ''}`} role="switch" aria-checked={!!m.enabled} title={m.enabled ? t('Desligar') : t('Ligar')}
                   disabled={!!busy} onClick={() => act(`t:${m.name}`, ['mcp', m.enabled ? 'disable' : 'enable', m.name])} />}
                 {m.removable && (armed === m.name
-                  ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => removeMcp(m)}>{busy === `rm:${m.name}` ? <Loader2 size={12} className="spin" /> : 'Remover'}</button>
-                  : <button className="icon-btn sm danger-ico" title="Remover" aria-label={`Remover ${m.name}`} onClick={() => setArmed(m.name)}><Trash2 size={13} /></button>)}
+                  ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => removeMcp(m)}>{busy === `rm:${m.name}` ? <Loader2 size={12} className="spin" /> : t('Remover')}</button>
+                  : <button className="icon-btn sm danger-ico" title={t('Remover')} aria-label={`Remover ${m.name}`} onClick={() => setArmed(m.name)}><Trash2 size={13} /></button>)}
               </div>
             ))}
             {adding ? (
               <div className="ext-add">
-                <input className="input ext-nm" autoFocus value={name} placeholder="Nome" onChange={(e) => setName(e.target.value)} />
-                <input className="input mono" value={target} placeholder="Comando (npx …) ou URL" onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addMcp() }} />
-                <button className="btn primary" disabled={busy === 'add' || !name.trim() || !target.trim()} onClick={addMcp}>{busy === 'add' ? <Loader2 size={13} className="spin" /> : 'Adicionar'}</button>
-                <button className="btn ghost" onClick={() => setAdding(false)}>Cancelar</button>
+                <input className="input ext-nm" autoFocus value={name} placeholder={t('Nome')} onChange={(e) => setName(e.target.value)} />
+                <input className="input mono" value={target} placeholder={t('Comando (npx …) ou URL')} onChange={(e) => setTarget(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addMcp() }} />
+                <button className="btn primary" disabled={busy === 'add' || !name.trim() || !target.trim()} onClick={addMcp}>{busy === 'add' ? <Loader2 size={13} className="spin" /> : t('Adicionar')}</button>
+                <button className="btn ghost" onClick={() => setAdding(false)}>{t('Cancelar')}</button>
               </div>
-            ) : <button className="ext-row ext-new" onClick={() => setAdding(true)}><Plus size={13} />Adicionar servidor</button>}
+            ) : <button className="ext-row ext-new" onClick={() => setAdding(true)}><Plus size={13} />{t('Adicionar servidor')}</button>}
           </div>
         )}
       </div>
 
       {(
         <div className="section">
-          <h4>Plugins</h4>
-          {plugins === null ? <p className="desc"><Loader2 size={13} className="spin" /> Verificando…</p> : (
+          <h4>{t('Plugins')}</h4>
+          {plugins === null ? <p className="desc"><Loader2 size={13} className="spin" /> {t('Verificando…')}</p> : (
             <div className="ext-list">
-              {!plugins.length && <div className="ext-empty">Nenhum plugin.</div>}
+              {!plugins.length && <div className="ext-empty">{t('Nenhum plugin.')}</div>}
               {plugins.map((p) => (
                 <div key={p.id} className="ext-row">
                   <span className="ext-name">{p.id}</span>
                   <span className="ext-sub">{p.version}</span>
-                  {flavor !== 'codex' && <button className={`toggle ${p.enabled ? 'on' : ''}`} role="switch" aria-checked={p.enabled} title={p.enabled ? 'Desligar' : 'Ligar'} disabled={!!busy}
+                  {flavor !== 'codex' && <button className={`toggle ${p.enabled ? 'on' : ''}`} role="switch" aria-checked={p.enabled} title={p.enabled ? t('Desligar') : t('Ligar')} disabled={!!busy}
                     onClick={() => act(`p:${p.id}`, ['plugin', p.enabled ? 'disable' : 'enable', p.id])} />}
                   {armed === p.id
-                    ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => act(`u:${p.id}`, ['plugin', pRemove, p.id])}>Desinstalar</button>
-                    : <button className="icon-btn sm danger-ico" title="Desinstalar" aria-label={`Desinstalar ${p.id}`} onClick={() => setArmed(p.id)}><Trash2 size={13} /></button>}
+                    ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => act(`u:${p.id}`, ['plugin', pRemove, p.id])}>{t('Desinstalar')}</button>
+                    : <button className="icon-btn sm danger-ico" title={t('Desinstalar')} aria-label={`Desinstalar ${p.id}`} onClick={() => setArmed(p.id)}><Trash2 size={13} /></button>}
                 </div>
               ))}
               <div className="ext-add">
-                <input className="input mono" value={install} placeholder={flavor === 'agy' ? 'plugin ou plugin@marketplace' : 'plugin@marketplace'} onChange={(e) => setInstall(e.target.value)}
+                <input className="input mono" value={install} placeholder={flavor === 'agy' ? t('plugin ou plugin@marketplace') : 'plugin@marketplace'} onChange={(e) => setInstall(e.target.value)}
                   onKeyDown={async (e) => { if (e.key === 'Enter' && install.trim() && await act('inst', ['plugin', pInstall, install.trim()])) setInstall('') }} />
                 <button className="btn" disabled={!install.trim() || busy === 'inst'} onClick={async () => { if (await act('inst', ['plugin', pInstall, install.trim()])) setInstall('') }}>
-                  {busy === 'inst' ? <Loader2 size={13} className="spin" /> : 'Instalar'}</button>
+                  {busy === 'inst' ? <Loader2 size={13} className="spin" /> : t('Instalar')}</button>
               </div>
             </div>
           )}
@@ -213,17 +215,17 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
 
       {skillsOk && (
         <div className="section">
-          <h4>Skills</h4>
-          {skills === null ? <p className="desc"><Loader2 size={13} className="spin" /> Verificando…</p> : (
+          <h4>{t('Skills')}</h4>
+          {skills === null ? <p className="desc"><Loader2 size={13} className="spin" /> {t('Verificando…')}</p> : (
             <div className="ext-list ext-skills">
-              {!skills.length && <div className="ext-empty">Nenhuma skill.</div>}
+              {!skills.length && <div className="ext-empty">{t('Nenhuma skill.')}</div>}
               {skills.map((k) => (
                 <div key={k.id} className="ext-row" title={k.description}>
                   <span className="ext-name">{k.name}</span>
                   <span className="ext-sub">{k.description}</span>
                   {armed === `s:${k.id}`
-                    ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => skillAct(`rs:${k.id}`, () => api.removeSkill(flavor, k.id))}>Remover</button>
-                    : <button className="icon-btn sm danger-ico" title="Remover (vai para a Lixeira)" aria-label={`Remover ${k.name}`} onClick={() => setArmed(`s:${k.id}`)}><Trash2 size={13} /></button>}
+                    ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => skillAct(`rs:${k.id}`, () => api.removeSkill(flavor, k.id))}>{t('Remover')}</button>
+                    : <button className="icon-btn sm danger-ico" title={t('Remover (vai para a Lixeira)')} aria-label={`Remover ${k.name}`} onClick={() => setArmed(`s:${k.id}`)}><Trash2 size={13} /></button>}
                 </div>
               ))}
               <button className="ext-row ext-new" disabled={busy === 'skill'} onClick={() => skillAct('skill', () => api.addSkill(everywhere ? [flavor, ...others.map((o) => flavorOf(o)!)] : [flavor]))}><Plus size={13} />Adicionar skill (pasta com SKILL.md)</button>
@@ -234,7 +236,7 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
 
       {commands.length > 0 && (
         <div className="section">
-          <h4>Comandos <span className="muted">· {commands.length}</span></h4>
+          <h4>{t('Comandos')} <span className="muted">· {commands.length}</span></h4>
           <div className="ext-list ext-skills">
             {commands.map((c) => (
               <div key={c.name} className="ext-row" title={c.description}>

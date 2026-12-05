@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, safeStorage, screen, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { spawn } from 'node:child_process'
 import type { AgentDef, Connection, ImportConv, RunRequest } from '../shared/types'
+import { setLang, systemLang, t, type Lang } from '../shared/i18n'
 import { parseAgyUsage } from './adapters'
 import { detect } from './detect'
 import { importMessages, scanImports } from './importer'
@@ -69,9 +71,22 @@ function createWindow() {
 // Pasta de dados alternativa (testes com perfil limpo).
 if (process.env.VOLITT_DATA_DIR) app.setPath('userData', process.env.VOLITT_DATA_DIR)
 
+// Instalador de um clique (Squirrel): na instalação, atualização e remoção o app só cria ou apaga os atalhos e sai.
+const squirrel = process.platform === 'win32' && app.isPackaged ? process.argv[1] ?? '' : ''
+if (squirrel.startsWith('--squirrel-')) {
+  const update = join(dirname(process.execPath), '..', 'Update.exe'), exe = basename(process.execPath)
+  const shortcuts = (flag: string) => spawn(update, [flag, exe], { detached: true }).on('close', () => app.quit()).on('error', () => app.quit())
+  if (squirrel === '--squirrel-install' || squirrel === '--squirrel-updated') shortcuts('--createShortcut')
+  else if (squirrel === '--squirrel-uninstall') shortcuts('--removeShortcut')
+  else app.quit()
+}
+/** ID do app no Windows: o mesmo dos atalhos do instalador, para a barra de tarefas juntar janela e atalho. */
+const APP_ID = app.isPackaged ? 'com.squirrel.Volitt.Volitt' : 'app.volitt.desktop'
+
 // Uma instância só: abrir o atalho com o app escondido traz a janela de volta.
 // `--quit`: pede para a instância aberta sair (como o Sair da bandeja), gravando tudo antes.
-if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) app.quit()
+if (squirrel.startsWith('--squirrel-')) { /* só cuida dos atalhos (acima) */ }
+else if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) app.quit()
 app.on('second-instance', (_e, argv) => { if (argv.includes('--quit')) { quitting = true; app.quit() } else showWindow() })
 
 function showWindow(send?: [string, ...unknown[]]) {
@@ -89,7 +104,9 @@ function syncShortcuts(icon: string) {
   for (const f of files) {
     try {
       const l = shell.readShortcutLink(f)
-      if (l.target.toLowerCase() !== process.execPath.toLowerCase() || l.icon === icon) continue
+      // Atalho direto para o app ou o do instalador (Update.exe --processStart Volitt.exe).
+      const ours = l.target.toLowerCase() === process.execPath.toLowerCase() || (/update.exe$/i.test(l.target) && /--processStart/i.test(l.args ?? ''))
+      if (!ours || l.icon === icon) continue
       shell.writeShortcutLink(f, 'update', { ...l, icon, iconIndex: 0 })
     } catch { /* atalho inexistente: nada a fazer */ }
   }
@@ -102,18 +119,19 @@ function refreshTray() {
   try { convs = JSON.parse(readFileSync(dataFile(), 'utf8')).conversations ?? [] } catch { /* sem histórico ainda */ }
   const recent = convs.filter((c) => !c.archived).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8)
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Mostrar Volitt', click: () => showWindow() },
-    { label: 'Nova conversa', click: () => showWindow(['tray:new']) },
-    { label: 'Conversas recentes', enabled: recent.length > 0,
+    { label: t('Mostrar Volitt'), click: () => showWindow() },
+    { label: t('Nova conversa'), click: () => showWindow(['tray:new']) },
+    { label: t('Conversas recentes'), enabled: recent.length > 0,
       submenu: recent.map((c) => ({ label: c.title.length > 48 ? c.title.slice(0, 47) + '…' : c.title, click: () => showWindow(['tray:open', c.id]) })) },
     { type: 'separator' },
-    { label: 'Sair', click: () => { quitting = true; app.quit() } }
+    { label: t('Sair'), click: () => { quitting = true; app.quit() } }
   ]))
 }
 
 app.whenReady().then(() => {
+  if (squirrel.startsWith('--squirrel-')) return // só atalhos do instalador; nada de janela
   // Rodando direto da pasta (atalho para o electron.exe) o Windows agrupa pelo executável; ID próprio só no app instalado.
-  if (app.isPackaged) app.setAppUserModelId('app.volitt.desktop')
+  if (app.isPackaged) app.setAppUserModelId(APP_ID)
 
   ipcMain.handle('store:load', () => {
     try { return existsSync(dataFile()) ? JSON.parse(readFileSync(dataFile(), 'utf8')) : null } catch { return null }
@@ -144,10 +162,10 @@ app.whenReady().then(() => {
   ipcMain.handle('agent:suggest', (_e, text: string, path?: string) => suggestSetup(String(text ?? ''), typeof path === 'string' ? path : undefined))
   // Branch separada para um lado: git worktree ao lado do repositório (<repo>-volitt/<branch>).
   ipcMain.handle('git:worktree', async (_e, c: Connection, path: string, branch: string) => {
-    if (!/^[\w./-]+$/.test(String(branch)) || String(branch).includes('..')) return { ok: false, error: 'Nome de branch inválido.' }
+    if (!/^[\w./-]+$/.test(String(branch)) || String(branch).includes('..')) return { ok: false, error: t('Nome de branch inválido.') }
     const top = await runShell(c, path, 'git rev-parse --show-toplevel', 20000)
     const root = top.stdout.trim().split('\n').pop()?.trim()
-    if (top.code !== 0 || !root) return { ok: false, error: 'Esta pasta não é um repositório git.' }
+    if (top.code !== 0 || !root) return { ok: false, error: t('Esta pasta não é um repositório git.') }
     const parent = root.replace(/[\\/][^\\/]+$/, ''), name = root.split(/[\\/]/).pop()
     const wt = `${parent}/${name}-volitt/${branch.replace(/\//g, '-')}`
     const r = await runShell(c, root, `git worktree add "${wt}" -b ${branch}`, 60000)
@@ -159,13 +177,13 @@ app.whenReady().then(() => {
     openTerminal(c, a, resumeArgs(a.kind, a.command, sessionId), cwd, 'sessão').then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message ?? e) })))
   // Extensões: só subcomandos de gerenciamento (mcp, plugin) da CLI do agente.
   ipcMain.handle('ext:run', (_e, c: Connection, a: AgentDef, args: string[]) => {
-    if (!Array.isArray(args) || !args.every((x) => typeof x === 'string') || !['mcp', 'plugin'].includes(args[0])) return { code: -1, stdout: '', stderr: 'Comando não permitido.', timedOut: false, durationMs: 0 }
+    if (!Array.isArray(args) || !args.every((x) => typeof x === 'string') || !['mcp', 'plugin'].includes(args[0])) return { code: -1, stdout: '', stderr: t('Comando não permitido.'), timedOut: false, durationMs: 0 }
     return runCli(c, a, args, 90000)
   })
   // Skills locais (pasta de skills da CLI): listar, adicionar uma pasta com SKILL.md, mandar para a Lixeira.
   ipcMain.handle('skills:list', (_e, flavor: string) => listSkills(flavor))
   ipcMain.handle('skills:add', async (_e, flavors: string[]) => {
-    const r = await dialog.showOpenDialog(win!, { title: 'Pasta da skill (com SKILL.md)', properties: ['openDirectory'] })
+    const r = await dialog.showOpenDialog(win!, { title: t('Pasta da skill (com SKILL.md)'), properties: ['openDirectory'] })
     if (r.canceled || !r.filePaths[0]) return { ok: false }
     // Uma pasta, várias CLIs: copia para cada uma e junta os erros.
     const res = [...new Set(flavors)].map((f) => addSkill(f, r.filePaths[0]))
@@ -174,7 +192,7 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('skills:remove', async (_e, flavor: string, id: string) => {
     const p = skillPath(flavor, String(id))
-    if (!p) return { ok: false, error: 'Skill não encontrada.' }
+    if (!p) return { ok: false, error: t('Skill não encontrada.') }
     await shell.trashItem(p)
     return { ok: true }
   })
@@ -260,10 +278,17 @@ app.whenReady().then(() => {
     const img = nativeImage.createFromPath(ico)
     if (!img.isEmpty()) { win?.setIcon(img); tray?.setImage(img) }
     // A barra de tarefas usa o ícone das propriedades da janela (não só o da janela): define o dela também.
-    if (process.platform === 'win32') win?.setAppDetails({ appId: 'app.volitt.desktop', appIconPath: ico, appIconIndex: 0, relaunchDisplayName: 'Volitt',
+    if (process.platform === 'win32') win?.setAppDetails({ appId: APP_ID, appIconPath: ico, appIconIndex: 0, relaunchDisplayName: 'Volitt',
       relaunchCommand: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${app.getAppPath()}"` })
     syncShortcuts(ico)
   })
+
+  // Idioma: o salvo nas preferências ou, na primeira vez, o do Windows. A interface avisa quando muda.
+  let savedLang: Lang | undefined
+  try { savedLang = JSON.parse(readFileSync(dataFile(), 'utf8')).settings?.lang } catch { /* sem dados ainda */ }
+  setLang(savedLang ?? systemLang(app.getLocale()))
+  ipcMain.handle('lang:set', (_e, l: Lang) => { setLang(l === 'en' ? 'en' : 'pt'); refreshTray() })
+  ipcMain.handle('lang:system', () => systemLang(app.getLocale()))
 
   createWindow()
   tray = new Tray(nativeImage.createFromPath(skinIcon()))
@@ -275,12 +300,12 @@ app.whenReady().then(() => {
 
 function friendlySsh(err: any): string {
   const m = String(err?.message ?? err)
-  if (/All configured authentication methods failed/i.test(m)) return 'Autenticação recusada: confira usuário, chave ou senha.'
-  if (/ECONNREFUSED/.test(m)) return 'Conexão recusada: a porta SSH está fechada ou o servidor está desligado.'
-  if (/ENOTFOUND|EAI_AGAIN/.test(m)) return 'Endereço não encontrado: confira o host.'
-  if (/Timed out|ETIMEDOUT/i.test(m)) return 'Tempo esgotado: o servidor não respondeu (firewall ou IP errado?).'
-  if (/ENOENT/.test(m)) return 'Arquivo da chave não encontrado.'
-  if (/passphrase/i.test(m)) return 'A chave está protegida por senha: use o agente SSH do Windows (ssh-add).'
+  if (/All configured authentication methods failed/i.test(m)) return t('Autenticação recusada: confira usuário, chave ou senha.')
+  if (/ECONNREFUSED/.test(m)) return t('Conexão recusada: a porta SSH está fechada ou o servidor está desligado.')
+  if (/ENOTFOUND|EAI_AGAIN/.test(m)) return t('Endereço não encontrado: confira o host.')
+  if (/Timed out|ETIMEDOUT/i.test(m)) return t('Tempo esgotado: o servidor não respondeu (firewall ou IP errado?).')
+  if (/ENOENT/.test(m)) return t('Arquivo da chave não encontrado.')
+  if (/passphrase/i.test(m)) return t('A chave está protegida por senha: use o agente SSH do Windows (ssh-add).')
   return m
 }
 

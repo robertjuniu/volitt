@@ -1,5 +1,6 @@
 // Executa uma mensagem num agente e emite eventos normalizados.
 import type { AgentEvent, RunRequest, RunResult } from '../shared/types'
+import { t } from '../shared/i18n'
 import { buildArgs, classifyError, createParser } from './adapters'
 import { app } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -38,7 +39,7 @@ export async function runAgent(req: RunRequest, emit: Emit): Promise<RunResult> 
     const r = req.agent.kind === 'acp'
       ? await runAcp(req, prompt, wrapped, () => { stopped = true })
       : await runProcess(req, prompt, wrapped, () => { stopped = true })
-    if (!r && !error && !stopped) error = 'O agente terminou sem responder.'
+    if (!r && !error && !stopped) error = t('O agente terminou sem responder.')
   } catch (e: any) {
     error = e?.message ?? String(e)
     wrapped({ t: 'error', message: error!, kind: e?.missing ? 'missing' : classifyError(error!) })
@@ -90,7 +91,7 @@ async function runProcess(req: RunRequest, prompt: string, emit: Emit, markStopp
       if (!r) return
       rawPerms.delete(requestId)
       send({ type: 'control_response', response: { subtype: 'success', request_id: requestId,
-        response: allow ? { behavior: 'allow', updatedInput: r.input ?? {} } : { behavior: 'deny', message: 'O usuário negou esta ação no Volitt.' } } })
+        response: allow ? { behavior: 'allow', updatedInput: r.input ?? {} } : { behavior: 'deny', message: 'The user denied this action in Volitt.' } } })
     }
   })
 
@@ -100,11 +101,11 @@ async function runProcess(req: RunRequest, prompt: string, emit: Emit, markStopp
   else { proc.write(prompt); proc.end() }
 
   const code = await proc.done
-  if (code === 97) throw new Error(stderr.trim() || `Pasta não encontrada: ${req.cwd}`)
-  if (code === 127) throw Object.assign(new Error(`"${req.agent.command}" não foi encontrado na conexão ${req.connection.name}.`), { missing: true })
+  if (code === 97) throw new Error(stderr.trim() || t('Pasta não encontrada: {path}', { path: req.cwd }))
+  if (code === 127) throw Object.assign(new Error(t('"{cmd}" não foi encontrado na conexão {conn}.', { cmd: req.agent.command, conn: req.connection.name })), { missing: true })
   // O erro que o CLI informou na saída vale mais que o stderr (que pode ter avisos de plugins, MCP etc.).
   if (!gotResult && !parsedError && code !== 0 && code !== null) {
-    const msg = stderr.trim().split('\n').slice(-6).join('\n') || `O processo terminou com código ${code}.`
+    const msg = stderr.trim().split('\n').slice(-6).join('\n') || t('O processo terminou com código {code}.', { code: code ?? '' })
     emit({ t: 'error', message: msg, kind: classifyError(msg) })
   } // Com sucesso, o stderr é só ruído da CLI (avisos de plugins, MCP, config): não mostramos.
   return gotResult || code === 0
@@ -136,7 +137,7 @@ class AcpSession {
     this.proc.done.then((code) => {
       this.dead = true
       acpPool.delete(this.key)
-      for (const p of this.pending.values()) p.rej(new Error(err.trim().split('\n').slice(-4).join('\n') || `O agente encerrou (código ${code}).`))
+      for (const p of this.pending.values()) p.rej(new Error(err.trim().split('\n').slice(-4).join('\n') || t('O agente encerrou (código {code}).', { code: code ?? '' })))
     })
     const init = await this.request('initialize', {
       protocolVersion: 1,
@@ -162,7 +163,7 @@ class AcpSession {
     if (m.id !== undefined && !m.method) {
       const p = this.pending.get(m.id)
       this.pending.delete(m.id)
-      if (m.error) p?.rej(new Error(m.error.message ?? 'Erro do agente')); else p?.res(m.result)
+      if (m.error) p?.rej(new Error(m.error.message ?? t('Erro do agente'))); else p?.res(m.result)
       return
     }
     if (m.method === 'session/update' && !this.muted) this.onUpdate(m.params?.update ?? {})
@@ -170,7 +171,7 @@ class AcpSession {
       const tc = m.params?.toolCall ?? {}
       const reqId = `acp-${m.id}`
       this.perms.set(reqId, { rpcId: m.id, options: m.params?.options ?? [] })
-      this.emit({ t: 'permission', requestId: reqId, title: tc.title ?? 'Ação do agente', detail: tc.rawInput ? JSON.stringify(tc.rawInput, null, 2) : undefined })
+      this.emit({ t: 'permission', requestId: reqId, title: tc.title ?? t('Ação do agente'), detail: tc.rawInput ? JSON.stringify(tc.rawInput, null, 2) : undefined })
     } else if (m.id !== undefined && m.method) this.reply(m.id, undefined, { code: -32601, message: 'Não suportado pelo Volitt' })
   }
 
@@ -243,7 +244,7 @@ async function runAcp(req: RunRequest, prompt: string, emit: Emit, markStopped: 
     if (!s.sessionId) {
       res = await s.request('session/new', { cwd: req.cwd, mcpServers: [] })
       s.sessionId = res.sessionId
-      if (req.sessionId) emit({ t: 'log', text: 'Este agente não retoma sessões antigas: uma sessão nova foi aberta.' })
+      if (req.sessionId) emit({ t: 'log', text: t('Este agente não retoma sessões antigas: uma sessão nova foi aberta.') })
     }
     s.models = res?.models; s.modes = res?.modes
     emit({ t: 'session', sessionId: s.sessionId! })
@@ -254,15 +255,15 @@ async function runAcp(req: RunRequest, prompt: string, emit: Emit, markStopped: 
   }
   if (req.model && s.models && s.models.currentModelId !== req.model) {
     try { await s.request('session/set_model', { sessionId: s.sessionId, modelId: req.model }); s.models.currentModelId = req.model }
-    catch (e: any) { emit({ t: 'log', text: `Não foi possível trocar o modelo: ${e.message}` }) }
+    catch (e: any) { emit({ t: 'log', text: t('Não foi possível trocar o modelo: {error}', { error: e.message }) }) }
   }
   if (req.mode && s.modes && s.modes.currentModeId !== req.mode) {
     try { await s.request('session/set_mode', { sessionId: s.sessionId, modeId: req.mode }); s.modes.currentModeId = req.mode }
-    catch (e: any) { emit({ t: 'log', text: `Não foi possível trocar o modo: ${e.message}` }) }
+    catch (e: any) { emit({ t: 'log', text: t('Não foi possível trocar o modo: {error}', { error: e.message }) }) }
   }
   const r = await s.request('session/prompt', { sessionId: s.sessionId, prompt: [{ type: 'text', text: prompt }, ...attachedImages(req).map((i) => ({ type: 'image', mimeType: i.mime, data: i.data }))] })
   s.idle = setTimeout(() => sess.dispose(), ACP_IDLE_MS)
-  if (r?.stopReason === 'refusal') emit({ t: 'error', message: 'O agente recusou a solicitação.', kind: 'other' })
+  if (r?.stopReason === 'refusal') emit({ t: 'error', message: t('O agente recusou a solicitação.'), kind: 'other' })
   return true
 }
 

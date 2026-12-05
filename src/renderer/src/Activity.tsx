@@ -1,4 +1,5 @@
 import { ExternalLink, Image as ImageIcon, Maximize2, Minimize2, Plus, RotateCw, X } from 'lucide-react'
+import { t } from '../../shared/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AgentDef } from '../../shared/types'
@@ -14,7 +15,7 @@ export const fileUrl = (p: string) => (/^(https?|file|data):/i.test(p) ? p : 'fi
 
 /** Bastidores da conversa (repasses entre agentes, ferramentas, resultado da equipe, avisos do app), fora do chat. */
 export function activityItems(conv: Conversation, agents: AgentDef[]): Item[] {
-  const name = (i: 0 | 1) => agents.find((a) => a.id === conv.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
+  const name = (i: 0 | 1) => agents.find((a) => a.id === conv.panes[i].agentId)?.name ?? t('Agente {side}', { side: 'AB'[i] })
   const items: Item[] = []
   conv.panes.forEach((pane, idx) => {
     const i = idx as 0 | 1
@@ -23,8 +24,8 @@ export function activityItems(conv: Conversation, agents: AgentDef[]): Item[] {
       else if (m.from === 'agent') {
         for (const [n, p] of m.parts.entries()) {
           if (p.k === 'tool') items.push({ id: `${m.id}-${n}`, ts: m.ts, side: i, ok: p.status === 'error' ? false : undefined, images: p.images,
-            label: `${name(i)} · ${p.id === '__log' ? 'avisos da CLI' : p.title}`, detail: [p.detail, p.output].filter(Boolean).join('\n\n') || undefined })
-          if (p.k === 'thinking' && p.text.trim()) items.push({ id: `${m.id}-${n}`, ts: m.ts, side: i, label: `${name(i)} · raciocínio`, detail: p.text.trim() })
+            label: `${name(i)} · ${p.id === '__log' ? t('avisos da CLI') : p.title}`, detail: [p.detail, p.output].filter(Boolean).join('\n\n') || undefined })
+          if (p.k === 'thinking' && p.text.trim()) items.push({ id: `${m.id}-${n}`, ts: m.ts, side: i, label: `${name(i)} · ${t('raciocínio')}`, detail: p.text.trim() })
         }
       }
       else if (m.from === 'app' && m.status !== 'error') {
@@ -53,7 +54,7 @@ export function normUrl(raw: string) {
   if (/^[a-z]:[\\/]/i.test(u) || u.startsWith('\\\\')) return fileUrl(u)
   return /^(https?|file):/i.test(u) ? u : 'http://' + u
 }
-const tabLabel = (u: string) => (u ? u.replace(/^https?:\/\//, '').replace(/^file:\/\/\/.*[\\/]/, '').replace(/\/$/, '') : 'Nova aba')
+const tabLabel = (u: string) => (u ? u.replace(/^https?:\/\//, '').replace(/^file:\/\/\/.*[\\/]/, '').replace(/\/$/, '') : t('Nova aba'))
 
 /** Painel da direita: atividade dos agentes e prévia (com abas) do que eles estão fazendo. */
 export function Activity({ conv, agents, open, width, full, tab, onTab, onResizeStart, tabs, active, onTabs, onFull, reloadSignal }: {
@@ -77,11 +78,11 @@ export function Activity({ conv, agents, open, width, full, tab, onTab, onResize
       <div className="activity-in">
         {!full && (
           <div className="activity-head" role="tablist">
-            <button role="tab" aria-selected={!showPreview} className={!showPreview ? 'on' : ''} onClick={() => onTab('activity')}>Atividade</button>
+            <button role="tab" aria-selected={!showPreview} className={!showPreview ? 'on' : ''} onClick={() => onTab('activity')}>{t('Atividade')}</button>
             {hasPreview && (
               <span className={`tab-x ${showPreview ? 'on' : ''}`}>
-                <button role="tab" aria-selected={showPreview} onClick={() => onTab('preview')}>Prévia</button>
-                <button className="x" title="Fechar prévia" aria-label="Fechar prévia" onClick={closePreview}><X size={11} /></button>
+                <button role="tab" aria-selected={showPreview} onClick={() => onTab('preview')}>{t('Prévia')}</button>
+                <button className="x" title={t('Fechar prévia')} aria-label={t('Fechar prévia')} onClick={closePreview}><X size={11} /></button>
               </span>
             )}
           </div>
@@ -90,7 +91,7 @@ export function Activity({ conv, agents, open, width, full, tab, onTab, onResize
           <Preview tabs={tabs} active={active} onTabs={onTabs} reloadSignal={reloadSignal} visible={open || full} full={full} onFull={onFull} onCloseAll={closePreview} />
         ) : (
           <div className="activity-list" ref={list}>
-            {!items.length && <div className="activity-empty">Sem atividade.</div>}
+            {!items.length && <div className="activity-empty">{t('Sem atividade.')}</div>}
             {items.map((it) => (
               <div key={it.id} className={`act-row ${expanded === it.id ? 'open' : ''} ${it.detail || it.images ? '' : 'flat'}`}
                 role="button" tabIndex={it.detail || it.images ? 0 : -1} onClick={() => (it.detail || it.images) && setExpanded(expanded === it.id ? null : it.id)}>
@@ -131,7 +132,7 @@ function Preview({ tabs, active, onTabs, reloadSignal, visible, full, onFull, on
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => { setDraft(url); if (!url) input.current?.focus() }, [url, cur])
   useEffect(() => { if (reloadSignal) { try { views.current[cur]?.reload() } catch { /* ainda carregando */ } } }, [reloadSignal]) // eslint-disable-line react-hooks/exhaustive-deps
-  const setTab = (i: number, u: string) => { const t = [...tabs]; t[i] = u; onTabs(t, i) }
+  const setTab = (i: number, u: string) => { const next = [...tabs]; next[i] = u; onTabs(next, i) }
   const close = (i: number) => {
     const t = tabs.filter((_, k) => k !== i)
     if (!t.length) return onCloseAll()
@@ -140,35 +141,35 @@ function Preview({ tabs, active, onTabs, reloadSignal, visible, full, onFull, on
   const bind = (i: number) => (el: any) => {
     if (!el || views.current[i] === el) return
     views.current[i] = el
-    el.addEventListener('did-fail-load', (e: any) => { if (e.errorCode !== -3 && e.isMainFrame !== false) setFailed((f) => ({ ...f, [i]: e.errorDescription || 'não carregou' })) })
+    el.addEventListener('did-fail-load', (e: any) => { if (e.errorCode !== -3 && e.isMainFrame !== false) setFailed((f) => ({ ...f, [i]: e.errorDescription || t('não carregou') })) })
     el.addEventListener('did-finish-load', () => setFailed((f) => ({ ...f, [i]: '' })))
   }
   return (
     <div className="preview">
       <div className="pv-tabs">
-        {tabs.map((t, i) => (
-          <span key={i} className={`pv-tab ${i === cur ? 'on' : ''}`} title={normUrl(t)}>
-            <button onClick={() => onTabs(tabs, i)}>{tabLabel(normUrl(t))}</button>
-            <button className="x" aria-label="Fechar aba" onClick={() => close(i)}><X size={11} /></button>
+        {tabs.map((tab, i) => (
+          <span key={i} className={`pv-tab ${i === cur ? 'on' : ''}`} title={normUrl(tab)}>
+            <button onClick={() => onTabs(tabs, i)}>{tabLabel(normUrl(tab))}</button>
+            <button className="x" aria-label={t('Fechar aba')} onClick={() => close(i)}><X size={11} /></button>
           </span>
         ))}
-        <button className="icon-btn sm" title="Nova aba" aria-label="Nova aba" onClick={() => onTabs([...tabs, ''], tabs.length)}><Plus size={13} /></button>
+        <button className="icon-btn sm" title={t('Nova aba')} aria-label={t('Nova aba')} onClick={() => onTabs([...tabs, ''], tabs.length)}><Plus size={13} /></button>
         <span className="grow" />
-        <button className="icon-btn sm" title={full ? 'Sair da tela cheia' : 'Tela cheia'} aria-label={full ? 'Sair da tela cheia' : 'Tela cheia'} onClick={() => onFull(!full)}>
+        <button className="icon-btn sm" title={full ? t('Sair da tela cheia') : t('Tela cheia')} aria-label={full ? t('Sair da tela cheia') : t('Tela cheia')} onClick={() => onFull(!full)}>
           {full ? <Minimize2 size={13} /> : <Maximize2 size={13} />}</button>
       </div>
       <div className="preview-bar">
-        <input ref={input} className="mono" value={draft} placeholder="localhost:3000 ou caminho de um .html" spellCheck={false}
+        <input ref={input} className="mono" value={draft} placeholder={t('localhost:3000 ou caminho de um .html')} spellCheck={false}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') setTab(cur, normUrl(draft)) }} />
-        {url && <button className="icon-btn sm" title="Recarregar" aria-label="Recarregar" onClick={() => { setFailed((f) => ({ ...f, [cur]: '' })); views.current[cur]?.reload() }}><RotateCw size={13} /></button>}
-        {url && <button className="icon-btn sm" title="Abrir no navegador" aria-label="Abrir no navegador" onClick={() => window.open(url, '_blank')}><ExternalLink size={13} /></button>}
+        {url && <button className="icon-btn sm" title={t('Recarregar')} aria-label={t('Recarregar')} onClick={() => { setFailed((f) => ({ ...f, [cur]: '' })); views.current[cur]?.reload() }}><RotateCw size={13} /></button>}
+        {url && <button className="icon-btn sm" title={t('Abrir no navegador')} aria-label={t('Abrir no navegador')} onClick={() => window.open(url, '_blank')}><ExternalLink size={13} /></button>}
       </div>
       <div className="preview-body">
         {/* Todas as abas ficam carregadas; só a ativa aparece (trocar de aba não recarrega o site). */}
-        {visible && tabs.map((t, i) => normUrl(t) && (
-          <webview key={i + normUrl(t)} ref={bind(i)} src={normUrl(t)} partition="persist:volitt-preview" style={{ display: i === cur ? 'flex' : 'none' }} />
+        {visible && tabs.map((tab, i) => normUrl(tab) && (
+          <webview key={i + normUrl(tab)} ref={bind(i)} src={normUrl(tab)} partition="persist:volitt-preview" style={{ display: i === cur ? 'flex' : 'none' }} />
         ))}
-        {!url && <div className="activity-empty">Digite um endereço acima.</div>}
+        {!url && <div className="activity-empty">{t('Digite um endereço acima.')}</div>}
         {failed[cur] && <div className="preview-msg">Não carregou: {failed[cur]}</div>}
       </div>
     </div>

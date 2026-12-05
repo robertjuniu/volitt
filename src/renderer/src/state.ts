@@ -64,6 +64,8 @@ export interface Settings {
   theme: 'system' | 'light' | 'dark'; fontSize: number; sidebarOpen: boolean
   /** Visual: o atual ou o de software clássico. */
   skin?: 'moderno' | 'legado'
+  /** Idioma da interface; sem valor, segue o do Windows. */
+  lang?: 'pt' | 'en'
   split: number; showThinking: boolean; closeToTray: boolean
   /** Última escolha de modelo/esforço/permissões por agente: conversas novas começam com ela. */
   lastCfg: Record<string, Pick<PaneCfg, 'model' | 'effort' | 'mode'>>

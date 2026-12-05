@@ -1,4 +1,5 @@
 import { Loader2, Search } from 'lucide-react'
+import { t } from '../../shared/i18n'
 import { useEffect, useMemo, useState } from 'react'
 import type { ImportConv, ImportScan, ImportSource } from '../../shared/types'
 import { emptyProfile } from './Project'
@@ -31,7 +32,7 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
     for (const c of list) {
       const p = c.project ? scan!.projects.find((x) => x.id === c.project) : undefined
       const key = p ? `p:${p.id}` : `d:${c.cwd}`
-      if (!map.has(key)) map.set(key, { name: p?.name ?? (c.cwd ? base(c.cwd) : 'Conversas'), path: p?.path ?? c.cwd, convs: [] })
+      if (!map.has(key)) map.set(key, { name: p?.name ?? (c.cwd ? base(c.cwd) : t('Conversas')), path: p?.path ?? c.cwd, convs: [] })
       map.get(key)!.convs.push(c)
     }
     return [...map.values()]
@@ -44,7 +45,7 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
     setBusy((b) => new Set(b).add(key))
     const msgs = await api.importMessages(c.source, c.id).catch(() => [])
     const agentId = SOURCES.find((s) => s.id === c.source)!.agent
-    const lines = msgs.map((m) => `${m.from === 'user' ? 'Usuário' : 'Antigravity'}: ${m.text}`)
+    const lines = msgs.map((m) => `${m.from === 'user' ? t('Usuário') : 'Antigravity'}: ${m.text}`)
     const recent = lines.slice(-3).map((l) => (l.length > 2500 ? l.slice(0, 2500) + '…' : l)).join('\n\n')
     update((s) => {
       if (s.conversations.some((x) => x.importedFrom === key)) return s
@@ -53,7 +54,7 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
       const messages: Msg[] = msgs.map((m) => ({ id: uid(), from: m.from, parts: [{ k: 'text', text: m.text }], ts: m.ts || c.updatedAt, status: 'done' }))
       // O CLI não abre as conversas do app: começa sessão nova levando resumo e últimas falas (como na troca de agente).
       conv.panes[0] = c.source === 'agy-app'
-        ? { ...conv.panes[0], messages, handoff: recent ? { from: 'Antigravity (app)', recent, intro: 'Esta conversa veio do app Antigravity; continue de onde ela parou.' } : undefined }
+        ? { ...conv.panes[0], messages, handoff: recent ? { from: 'Antigravity (app)', recent, intro: t('Esta conversa veio do app Antigravity; continue de onde ela parou.') } : undefined }
         : { ...conv.panes[0], sessionId: c.id, sessionKey: `${conv.connectionId}|${agentId}|${conv.path}`, messages }
       Object.assign(conv, { title: c.title, importedFrom: key, createdAt: messages[0]?.ts || c.updatedAt, updatedAt: c.updatedAt || Date.now() })
       return { ...s, conversations: [conv, ...s.conversations] }
@@ -77,7 +78,7 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
     for (const c of g.convs) await importOne(c, prof)
   }
 
-  if (!scan) return <div className="section"><p className="desc"><Loader2 size={13} className="spin" /> Procurando conversas…</p></div>
+  if (!scan) return <div className="section"><p className="desc"><Loader2 size={13} className="spin" /> {t('Procurando conversas…')}</p></div>
   return (
     <>
       <div className="section ext-top">
@@ -88,9 +89,9 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
             </button>
           ))}
         </div>
-        <div className="imp-search"><Search size={13} /><input value={q} placeholder="Buscar" onChange={(e) => setQ(e.target.value)} /></div>
+        <div className="imp-search"><Search size={13} /><input value={q} placeholder={t('Buscar')} onChange={(e) => setQ(e.target.value)} /></div>
       </div>
-      {!groups.length && <p className="desc">Nenhuma conversa encontrada.</p>}
+      {!groups.length && <p className="desc">{t('Nenhuma conversa encontrada.')}</p>}
       {groups.map((g) => {
         const pending = g.convs.filter((c) => !imported.has(`${c.source}:${c.id}`))
         return (
@@ -99,7 +100,7 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
               <FolderIcon />
               <span className="ext-name">{g.name}</span>
               <span className="ext-sub mono" title={g.path}>{g.path}</span>
-              {g.path && pending.length > 0 && <button className="btn sm-btn" onClick={() => importGroup(g)}>Importar projeto</button>}
+              {g.path && pending.length > 0 && <button className="btn sm-btn" onClick={() => importGroup(g)}>{t('Importar projeto')}</button>}
             </div>
             <div className="ext-list">
               {g.convs.map((c) => {
@@ -108,9 +109,9 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
                   <div key={key} className="ext-row">
                     <span className="ext-name imp-title" title={c.title}>{c.title}</span>
                     <span className="ext-sub">{fmtAgo(c.updatedAt)}</span>
-                    {done ? <span className="imp-done">Importada</span>
+                    {done ? <span className="imp-done">{t('Importada')}</span>
                       : busy.has(key) ? <Loader2 size={13} className="spin" />
-                      : <button className="btn ghost sm-btn" onClick={() => importOne(c)}>Importar</button>}
+                      : <button className="btn ghost sm-btn" onClick={() => importOne(c)}>{t('Importar')}</button>}
                   </div>
                 )
               })}

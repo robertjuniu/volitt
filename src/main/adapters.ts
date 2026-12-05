@@ -1,6 +1,7 @@
 // Adaptadores: como chamar cada CLI e como traduzir a saída dele em eventos do app.
 // Funções puras (sem processo), testadas em tests/adapters.test.ts.
 import type { AdapterKind, AgentEvent, Capabilities, Option, UsageWindow } from '../shared/types'
+import { locale, t } from '../shared/i18n.ts'
 
 const DEFAULT = { id: '', label: 'Padrão do provedor' }
 // shortcut: versão dos aliases do Claude fixa aqui; atualizar quando sair modelo novo.
@@ -218,8 +219,8 @@ function claudeParser() {
         }))
         const out: AgentEvent[] = [{ t: 'usage', windows: wins }]
         if (info.status === 'rejected') {
-          const when = info.resetsAt ? new Date(info.resetsAt * 1000).toLocaleString('pt-BR') : 'em breve'
-          out.push({ t: 'error', kind: 'quota', message: `Cota da assinatura esgotada. Renova ${when}.` })
+          const when = info.resetsAt ? new Date(info.resetsAt * 1000).toLocaleString(locale()) : t('em breve')
+          out.push({ t: 'error', kind: 'quota', message: t('Cota da assinatura esgotada. Renova {when}.', { when }) })
         }
         return out
       }
@@ -281,7 +282,7 @@ function codexParser() {
       }
       case 'turn.failed':
       case 'error': {
-        let msg = String(e.error?.message ?? e.message ?? 'Erro desconhecido')
+        let msg = String(e.error?.message ?? e.message ?? t('Erro desconhecido'))
         try { const j = JSON.parse(msg); msg = j.error?.message ?? msg } catch { /* texto simples */ }
         return e.type === 'error' ? [] : [{ t: 'error', message: msg, kind: classifyError(msg) }]
       }
@@ -312,7 +313,7 @@ function geminiParser() {
         const s = e.stats ?? {}
         const out: AgentEvent[] = [{ t: 'usage', run: { input: s.input_tokens, output: s.output_tokens, cacheRead: s.cached, durationMs: s.duration_ms } }]
         if (e.status && e.status !== 'success') {
-          const msg = String(e.error?.message ?? 'Falha na execução')
+          const msg = String(e.error?.message ?? t('Falha na execução'))
           out.push({ t: 'error', message: msg, kind: classifyError(msg) })
         }
         return out

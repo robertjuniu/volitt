@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { AdapterKind, Option } from '../../shared/types'
+import { getLang, locale, t } from '../../shared/i18n'
 import agyIcon from './assets/agents/antigravity.png'
 import claudeIcon from './assets/agents/claude.svg'
 import codexLightIcon from './assets/agents/codex-light.png'
@@ -143,7 +144,7 @@ export function OptionList({ options, value, onPick, disabledReason }: { options
         return (
           <button key={o.id || '_default'} className={`item ${kbd && i === hl ? 'hl' : ''}`} role="option" aria-selected={o.id === value}
             disabled={!!why} title={why} onMouseEnter={() => setHl(i)} onClick={() => onPick(o.id)}>
-            <span className="lines">{o.label}{(why || o.hint) && <span className="hint">{why ?? o.hint}</span>}</span>
+            <span className="lines">{t(o.label)}{(why || o.hint) && <span className="hint">{why ?? t(o.hint ?? "")}</span>}</span>
             {o.id === value && <Check size={15} className="check" />}
           </button>
         )
@@ -162,7 +163,7 @@ export function Select({ value, options, onChange, disabled, title, className = 
   return (
     <>
       <button ref={ref} type="button" className={`select ${className}`} disabled={disabled} title={title} aria-label={label} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="val">{cur?.label ?? value}</span><ChevronDown size={14} className="drop" />
+        <span className="val">{cur ? t(cur.label) : value}</span><ChevronDown size={14} className="drop" />
       </button>
       <Popover anchor={ref.current} open={open} onClose={() => setOpen(false)} placement="bottom" width={ref.current?.offsetWidth}>
         <OptionList options={options} value={value} onPick={(id) => { onChange(id); setOpen(false); ref.current?.focus() }} />
@@ -205,8 +206,8 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
     ref.current?.querySelectorAll('pre').forEach((pre) => {
       if (pre.querySelector('.copy')) return
       const b = document.createElement('button')
-      b.className = 'copy'; b.textContent = 'Copiar'
-      b.onclick = () => { navigator.clipboard.writeText(pre.querySelector('code')?.textContent ?? ''); b.textContent = 'Copiado'; setTimeout(() => (b.textContent = 'Copiar'), 1400) }
+      b.className = 'copy'; b.textContent = t('Copiar')
+      b.onclick = () => { navigator.clipboard.writeText(pre.querySelector('code')?.textContent ?? ''); b.textContent = t('Copiado'); setTimeout(() => (b.textContent = t('Copiar')), 1400) }
       pre.appendChild(b)
     })
   }, [html])
@@ -215,22 +216,22 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
 
 // ---------- Formatação ----------
 
-export const fmtTokens = (n?: number) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(1)} mi` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} mil` : String(n))
+export const fmtTokens = (n?: number) => (n == null ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}${getLang() === 'en' ? 'M' : ' mi'}` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}${getLang() === 'en' ? 'k' : ' mil'}` : String(n))
 export const fmtDur = (ms?: number) => (ms == null ? '' : ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)} min ${Math.round((ms % 60000) / 1000)} s`)
 export function fmtIn(ts?: number) {
   if (!ts) return ''
   const d = ts - Date.now()
-  if (d <= 0) return 'renovando'
+  if (d <= 0) return t('renovando')
   const h = Math.floor(d / 3.6e6), m = Math.round((d % 3.6e6) / 6e4)
-  if (h >= 24) return `renova ${new Date(ts).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' })} às ${new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
-  return `renova em ${h ? `${h} h ` : ''}${m} min`
+  if (h >= 24) return t('renova {day} às {time}', { day: new Date(ts).toLocaleDateString(locale(), { weekday: 'short', day: '2-digit', month: 'short' }), time: new Date(ts).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) })
+  return t('renova em {time}', { time: `${h ? `${h} h ` : ''}${m} min` })
 }
 export function fmtAgo(ts?: number) {
   if (!ts) return ''
   const s = Math.round((Date.now() - ts) / 1000)
-  if (s < 60) return 'agora'
-  if (s < 3600) return `há ${Math.round(s / 60)} min`
-  if (s < 86400) return `há ${Math.round(s / 3600)} h`
-  return new Date(ts).toLocaleDateString('pt-BR')
+  if (s < 60) return t('agora')
+  if (s < 3600) return t('há {n} min', { n: Math.round(s / 60) })
+  if (s < 86400) return t('há {n} h', { n: Math.round(s / 3600) })
+  return new Date(ts).toLocaleDateString(locale())
 }
 export const usageColor = (u: number) => (u >= 0.9 ? 'var(--err)' : u >= 0.7 ? 'var(--warn)' : 'var(--ok)')

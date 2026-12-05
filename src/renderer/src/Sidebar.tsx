@@ -1,4 +1,5 @@
 import { Archive, ArchiveRestore, FolderMinus, FolderPlus, Moon, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Sun, Trash2, X } from 'lucide-react'
+import { t } from '../../shared/i18n'
 import { forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { AppState, Conversation, Profile } from './state'
@@ -55,14 +56,14 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
     <div key={c.id} className={`conv-item ${state.activeId === c.id ? 'active' : ''}`} role="button" tabIndex={0}
       aria-current={state.activeId === c.id} onClick={() => p.onSelect(c.id)} onKeyDown={(e) => { if (e.key === 'Enter') p.onSelect(c.id); if (e.key === 'F2') setEditing(c.id) }}
       onDoubleClick={() => setEditing(c.id)} title={c.path} onContextMenu={(e) => { e.preventDefault(); setMenu({ id: c.id, x: e.clientX, y: e.clientY }) }}>
-      {p.running.has(c.id) ? <span className="run-dot" title="Em execução" /> : c.pinned && <Pin size={12} className="pin" />}
+      {p.running.has(c.id) ? <span className="run-dot" title={t('Em execução')} /> : c.pinned && <Pin size={12} className="pin" />}
       {editing === c.id
         ? <input autoFocus defaultValue={c.title} onClick={(e) => e.stopPropagation()} onBlur={(e) => { p.onRename(c.id, e.target.value.trim() || c.title); setEditing(null) }}
             onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEditing(null) }} />
-        : <span className="name">{c.title}</span>}
+        : <span className="name">{c.title === 'Nova conversa' ? t('Nova conversa') : c.title}</span>}
       <span className="acts">
-        <button className="icon-btn sm" title="Renomear (F2)" aria-label="Renomear" onClick={(e) => { e.stopPropagation(); setEditing(c.id) }}><Pencil size={13} /></button>
-        <button className="icon-btn sm" title={c.archived ? 'Desarquivar' : 'Arquivar'} aria-label={c.archived ? 'Desarquivar' : 'Arquivar'} onClick={(e) => { e.stopPropagation(); p.onArchive(c.id, !c.archived) }}>
+        <button className="icon-btn sm" title={t('Renomear (F2)')} aria-label={t('Renomear')} onClick={(e) => { e.stopPropagation(); setEditing(c.id) }}><Pencil size={13} /></button>
+        <button className="icon-btn sm" title={c.archived ? t('Desarquivar') : t('Arquivar')} aria-label={c.archived ? t('Desarquivar') : t('Arquivar')} onClick={(e) => { e.stopPropagation(); p.onArchive(c.id, !c.archived) }}>
           {c.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}</button>
       </span>
     </div>
@@ -75,26 +76,26 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
       <div className="edge" onMouseDown={p.onResizeStart} />
       <div className="brand">
         <Logo /><b>Volitt</b>
-        <button className="icon-btn" onClick={p.onToggle} title="Recolher barra (Ctrl+B)" aria-label="Recolher barra lateral"><PanelLeftClose size={17} /></button>
+        <button className="icon-btn" onClick={p.onToggle} title={t('Recolher barra (Ctrl+B)')} aria-label={t('Recolher barra lateral')}><PanelLeftClose size={17} /></button>
       </div>
       <div className="side-nav">
-        <button className="nav-btn" onClick={() => p.onNew()} title="Nova conversa (Ctrl+N)"><Plus size={16} />Nova</button>
-        <button className={`nav-btn ${searching ? 'on' : ''}`} onClick={() => (searching ? closeSearch() : (searchRef as React.RefObject<HTMLInputElement>)?.current?.focus())} title="Buscar (Ctrl+K)"><Search size={15} />Buscar</button>
-        <button className="nav-btn" onClick={p.onNewProject} title="Novo projeto"><FolderPlus size={15} />Projeto</button>
+        <button className="nav-btn" onClick={() => p.onNew()} title={t('Nova conversa (Ctrl+N)')}><Plus size={16} />{t('Nova')}</button>
+        <button className={`nav-btn ${searching ? 'on' : ''}`} onClick={() => (searching ? closeSearch() : (searchRef as React.RefObject<HTMLInputElement>)?.current?.focus())} title={t('Buscar (Ctrl+K)')}><Search size={15} />{t('Buscar')}</button>
+        <button className="nav-btn" onClick={p.onNewProject} title={t('Novo projeto')}><FolderPlus size={15} />{t('Projeto')}</button>
       </div>
       <div className={`search-row ${searching ? 'open' : ''}`}>
         <div>
           <div className="search">
-            <input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar…" aria-label="Buscar conversas" tabIndex={searching ? 0 : -1}
+            <input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Buscar…')} aria-label={t('Buscar conversas')} tabIndex={searching ? 0 : -1}
               onFocus={() => setSearching(true)} onBlur={() => { if (!q) setSearching(false) }} onKeyDown={(e) => { if (e.key === 'Escape') { closeSearch(); e.currentTarget.blur() } }} />
-            {q && <button className="icon-btn sm" aria-label="Limpar busca" onMouseDown={(e) => e.preventDefault()} onClick={closeSearch}><X size={13} /></button>}
+            {q && <button className="icon-btn sm" aria-label={t('Limpar busca')} onMouseDown={(e) => e.preventDefault()} onClick={closeSearch}><X size={13} /></button>}
           </div>
         </div>
       </div>
 
-      <nav className="conv-list" aria-label="Histórico">
+      <nav className="conv-list" aria-label={t('Histórico')}>
         {flat ? (
-          list.length ? list.map(item) : <div className="empty-side">Nada encontrado.</div>
+          list.length ? list.map(item) : <div className="empty-side">{t('Nada encontrado.')}</div>
         ) : (
           <>
             {projects.map((pr) => {
@@ -108,7 +109,7 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
                     <FolderIcon open={isOpen} />
                     <span className="name">{pr.name}</span>
                     <span className="acts">
-                      <button className="icon-btn sm" title="Nova conversa neste projeto" aria-label="Nova conversa neste projeto" onClick={(e) => { e.stopPropagation(); p.onNew(pr) }}><Plus size={14} /></button>
+                      <button className="icon-btn sm" title={t('Nova conversa neste projeto')} aria-label={t('Nova conversa neste projeto')} onClick={(e) => { e.stopPropagation(); p.onNew(pr) }}><Plus size={14} /></button>
                     </span>
                   </div>
                   <div className="proj-body"><div>{convs.map(item)}</div></div>
@@ -122,35 +123,35 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
       </nav>
 
       <div className="side-footer">
-        <button className="nav-btn me-btn" onClick={p.onSettings} title="Ajustes (Ctrl+,)">{state.settings.userName || state.settings.userAvatar ? <><Avatar src={state.settings.userAvatar} name={state.settings.userName} size={22} /><span className="me-name">{state.settings.userName || 'Ajustes'}</span></> : <><Settings size={15} />Ajustes</>}</button>
+        <button className="nav-btn me-btn" onClick={p.onSettings} title={t('Ajustes (Ctrl+,)')}>{state.settings.userName || state.settings.userAvatar ? <><Avatar src={state.settings.userAvatar} name={state.settings.userName} size={22} /><span className="me-name">{state.settings.userName || t('Ajustes')}</span></> : <><Settings size={15} />{t('Ajustes')}</>}</button>
         <span className="grow" />
-        <button ref={archBtn} className={`icon-btn ${archOpen ? 'on' : ''}`} onClick={() => setArchOpen(!archOpen)} title="Arquivadas" aria-label="Arquivadas" aria-expanded={archOpen}><Archive size={16} /></button>
+        <button ref={archBtn} className={`icon-btn ${archOpen ? 'on' : ''}`} onClick={() => setArchOpen(!archOpen)} title={t('Arquivadas')} aria-label={t('Arquivadas')} aria-expanded={archOpen}><Archive size={16} /></button>
         <Popover anchor={archBtn.current} open={archOpen} onClose={() => setArchOpen(false)} placement="top" className="arch-pop" width={300}>
           <ArchivedList convs={state.conversations.filter((c) => c.archived).sort((a, b) => b.updatedAt - a.updatedAt)}
             onOpen={(id) => { p.onSelect(id); setArchOpen(false) }} onRestore={(id) => p.onArchive(id, false)} onDelete={p.onDelete} />
         </Popover>
-        <button className="icon-btn" onClick={p.onTheme} title="Alternar tema" aria-label="Alternar tema">{p.resolvedTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
+        <button className="icon-btn" onClick={p.onTheme} title={t('Alternar tema')} aria-label={t('Alternar tema')}>{p.resolvedTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}</button>
       </div>
       {menu && (() => {
         const close = () => setMenu(null)
         if (menu.proj) {
           const pr = projects.find((x) => x.id === menu.id)
           return pr && <CtxMenu x={menu.x} y={menu.y} onClose={close} items={[
-            { icon: <Plus size={14} />, label: 'Nova conversa', onClick: () => p.onNew(pr) },
-            { icon: <Pencil size={14} />, label: 'Editar', onClick: () => p.onEditProject(pr) },
+            { icon: <Plus size={14} />, label: t('Nova conversa'), onClick: () => p.onNew(pr) },
+            { icon: <Pencil size={14} />, label: t('Editar'), onClick: () => p.onEditProject(pr) },
             'sep',
-            { icon: <Trash2 size={14} />, label: 'Excluir projeto', danger: true, confirm: true, onClick: () => p.onDeleteProject(pr.id) }]} />
+            { icon: <Trash2 size={14} />, label: t('Excluir projeto'), danger: true, confirm: true, onClick: () => p.onDeleteProject(pr.id) }]} />
         }
         const c = state.conversations.find((x) => x.id === menu.id)
-        const moves: MenuItem[] = projects.filter((x) => x.id !== c?.profileId).map((x) => ({ icon: <FolderIcon />, label: `Mover para ${x.name}`, onClick: () => p.onMove(c!.id, x.id) }))
-        if (c?.profileId) moves.push({ icon: <FolderMinus size={14} />, label: 'Tirar do projeto', onClick: () => p.onMove(c.id, undefined) })
+        const moves: MenuItem[] = projects.filter((x) => x.id !== c?.profileId).map((x) => ({ icon: <FolderIcon />, label: t('Mover para {name}', { name: x.name }), onClick: () => p.onMove(c!.id, x.id) }))
+        if (c?.profileId) moves.push({ icon: <FolderMinus size={14} />, label: t('Tirar do projeto'), onClick: () => p.onMove(c.id, undefined) })
         return c && <CtxMenu x={menu.x} y={menu.y} onClose={close} items={[
-          { icon: <Pencil size={14} />, label: 'Renomear', onClick: () => setEditing(c.id) },
-          { icon: c.pinned ? <PinOff size={14} /> : <Pin size={14} />, label: c.pinned ? 'Desafixar' : 'Fixar', onClick: () => p.onPin(c.id, !c.pinned) },
-          { icon: c.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />, label: c.archived ? 'Desarquivar' : 'Arquivar', onClick: () => p.onArchive(c.id, !c.archived) },
+          { icon: <Pencil size={14} />, label: t('Renomear'), onClick: () => setEditing(c.id) },
+          { icon: c.pinned ? <PinOff size={14} /> : <Pin size={14} />, label: c.pinned ? t('Desafixar') : t('Fixar'), onClick: () => p.onPin(c.id, !c.pinned) },
+          { icon: c.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />, label: c.archived ? t('Desarquivar') : t('Arquivar'), onClick: () => p.onArchive(c.id, !c.archived) },
           ...(moves.length ? ['sep' as const, ...moves] : []),
           'sep',
-          { icon: <Trash2 size={14} />, label: 'Excluir', danger: true, confirm: true, onClick: () => p.onDelete(c.id) }]} />
+          { icon: <Trash2 size={14} />, label: t('Excluir'), danger: true, confirm: true, onClick: () => p.onDelete(c.id) }]} />
       })()}
     </aside>
   )
@@ -177,7 +178,7 @@ function CtxMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuIt
       {items.map((it, i) => it === 'sep' ? <hr key={i} /> : (
         <button key={i} className={`item ${it.danger ? 'danger' : ''}`} role="menuitem"
           onClick={() => { if (it.confirm && armed !== it.label) return setArmed(it.label); it.onClick(); onClose() }}>
-          {it.icon}{it.confirm && armed === it.label ? 'Confirmar' : it.label}
+          {it.icon}{it.confirm && armed === it.label ? t('Confirmar') : it.label}
         </button>
       ))}
     </div>, document.body)
@@ -188,17 +189,17 @@ function ArchivedList({ convs, onOpen, onRestore, onDelete }: { convs: Conversat
   const [armed, setArmed] = useState<string | null>(null)
   return (
     <>
-      <div className="ttl">Arquivadas</div>
-      {!convs.length && <div className="note">Nenhuma conversa arquivada.</div>}
+      <div className="ttl">{t('Arquivadas')}</div>
+      {!convs.length && <div className="note">{t('Nenhuma conversa arquivada.')}</div>}
       <div className="arch-list">
         {convs.map((c) => (
           <div key={c.id} className="arch-row">
             <button className="arch-name" onClick={() => onOpen(c.id)} title={c.path}><span>{c.title}</span><small>{fmtAgo(c.updatedAt)}</small></button>
             {armed === c.id
-              ? <button className="btn danger sm-btn" onClick={() => { onDelete(c.id); setArmed(null) }}>Excluir de vez</button>
+              ? <button className="btn danger sm-btn" onClick={() => { onDelete(c.id); setArmed(null) }}>{t('Excluir de vez')}</button>
               : <>
-                  <button className="icon-btn sm" title="Restaurar" aria-label="Restaurar" onClick={() => onRestore(c.id)}><ArchiveRestore size={14} /></button>
-                  <button className="icon-btn sm danger-ico" title="Excluir permanentemente" aria-label="Excluir permanentemente" onClick={() => setArmed(c.id)}><Trash2 size={14} /></button>
+                  <button className="icon-btn sm" title={t('Restaurar')} aria-label={t('Restaurar')} onClick={() => onRestore(c.id)}><ArchiveRestore size={14} /></button>
+                  <button className="icon-btn sm danger-ico" title={t('Excluir permanentemente')} aria-label={t('Excluir permanentemente')} onClick={() => setArmed(c.id)}><Trash2 size={14} /></button>
                 </>}
           </div>
         ))}

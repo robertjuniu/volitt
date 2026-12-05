@@ -1,4 +1,5 @@
 import { ArrowRightLeft, Bot, Gauge, Paperclip, Plus, Shield, Square, Users, X, Zap } from 'lucide-react'
+import { t } from '../../shared/i18n'
 import { forwardRef, Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { capabilitiesFor, modelLabel } from '../../main/adapters'
 import type { AgentDef, Connection, Option, UsageSnapshot } from '../../shared/types'
@@ -55,8 +56,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
 
   const models: Option[] = useMemo(() => (agent ? modelOptions(state, agent.id, pane.model) : []), [state, agent, pane.model])
   const efforts = agent ? effortOptions(state, agent.id, pane.model) : undefined
-  const modes: Option[] = acp?.modes?.length ? [{ id: '', label: 'Padrão' }, ...acp.modes] : caps.modes
-  const label = (opts: Option[], id: string, fallback: string, fmt = (x: string) => x) => opts.find((o) => o.id === id)?.label ?? (id ? fmt(id) : fallback)
+  const modes: Option[] = acp?.modes?.length ? [{ id: '', label: t('Padrão') }, ...acp.modes] : caps.modes
+  const label = (opts: Option[], id: string, fallback: string, fmt = (x: string) => x) => { const o = opts.find((x) => x.id === id); return o ? t(o.label) : id ? fmt(id) : fallback }
 
   const patch = (k: keyof PaneCfg, v: string, what: string) => {
     setOpenKey(null)
@@ -68,21 +69,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
 
   // ---------- Comandos com / ----------
   const commands: Cmd[] = useMemo(() => [
-    { id: 'equipe', label: '/equipe', hint: 'Os dois juntos' },
-    { id: 'a', label: '/a', hint: `Falar só com ${agentOf(0)?.name ?? 'o agente A'}` },
-    { id: 'b', label: '/b', hint: `Falar só com ${agentOf(1)?.name ?? 'o agente B'}` },
-    { id: 'trocar', label: '/trocar', hint: 'Trocar papéis' },
-    { id: 'modelo', label: '/modelo', hint: 'Escolher o modelo' },
-    { id: 'esforco', label: '/esforco', hint: 'Escolher o esforço' },
-    { id: 'modo', label: '/modo', hint: 'Permissões' },
-    { id: 'uso', label: '/uso', hint: 'Uso e limites' },
-    { id: 'sessao', label: '/sessao', hint: 'Sessão nova' },
-    { id: 'terminal', label: '/terminal', hint: 'Abrir esta sessão no terminal' },
-    { id: 'previa', label: '/previa', hint: 'Abrir um site na prévia (ex.: /previa localhost:3000)' },
-    { id: 'nova', label: '/nova', hint: 'Nova conversa' },
-    { id: 'config', label: '/config', hint: 'Ajustes' },
-    { id: 'tema', label: '/tema', hint: 'Alternar claro / escuro' },
-    { id: 'atalhos', label: '/atalhos', hint: 'Atalhos' }
+    { id: 'equipe', label: '/equipe', hint: t('Os dois juntos') },
+    { id: 'a', label: '/a', hint: t('Falar só com {name}', { name: agentOf(0)?.name ?? t('o agente A') }) },
+    { id: 'b', label: '/b', hint: t('Falar só com {name}', { name: agentOf(1)?.name ?? t('o agente B') }) },
+    { id: 'trocar', label: '/trocar', hint: t('Trocar papéis') },
+    { id: 'modelo', label: '/modelo', hint: t('Escolher o modelo') },
+    { id: 'esforco', label: '/esforco', hint: t('Escolher o esforço') },
+    { id: 'modo', label: '/modo', hint: t('Permissões') },
+    { id: 'uso', label: '/uso', hint: t('Uso e limites') },
+    { id: 'sessao', label: '/sessao', hint: t('Sessão nova') },
+    { id: 'terminal', label: '/terminal', hint: t('Abrir esta sessão no terminal') },
+    { id: 'previa', label: '/previa', hint: t('Abrir um site na prévia (ex.: /previa localhost:3000)') },
+    { id: 'nova', label: '/nova', hint: t('Nova conversa') },
+    { id: 'config', label: '/config', hint: t('Ajustes') },
+    { id: 'tema', label: '/tema', hint: t('Alternar claro / escuro') },
+    { id: 'atalhos', label: '/atalhos', hint: t('Atalhos') }
   ], [p.profile, conv.panes, state.agents]) // eslint-disable-line react-hooks/exhaustive-deps
   const slashOpen = text.startsWith('/') && !text.includes('\n')
   const q = text.slice(1).toLowerCase().trim()
@@ -114,13 +115,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
 
   const submit = () => {
     if (p.busy) return
-    const t = text.trim()
+    const body = text.trim()
     // /previa <endereço>: abre na prévia em vez de mandar para o agente.
-    const pv = /^\/previa\s+(\S+)/.exec(t)
+    const pv = /^\/previa\s+(\S+)/.exec(body)
     if (pv) { p.onCommand('previa', pv[1]); setText(''); return }
     if (slashOpen && filtered.length) return runCommand(filtered[slashHl])
-    if (!t) return
-    p.onSend(t, files)
+    if (!body) return
+    p.onSend(body, files)
     setText(''); setFiles([])
   }
 
@@ -146,8 +147,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
   const target = conv.target
   const names = [agentOf(0)?.name ?? 'A', agentOf(1)?.name ?? 'B']
   const placeholder = target === 'team'
-    ? 'Objetivo para a equipe'
-    : `Mensagem para ${names[target]}`
+    ? t('Objetivo para a equipe')
+    : t('Mensagem para {name}', { name: names[target] })
   const usage = agent && p.connection ? state.usage[usageKey(p.connection.id, agent.id)] : undefined
   const maxUtil = usage?.windows?.reduce((m, w) => Math.max(m, w.utilization ?? 0), 0)
   const ctl = (key: string) => ({
@@ -163,7 +164,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
         onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
         onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); takeFiles(e.dataTransfer.files) } }}>
         {slashOpen && filtered.length > 0 && (
-          <div className="pop slash" role="listbox" aria-label="Comandos">
+          <div className="pop slash" role="listbox" aria-label={t('Comandos')}>
             {filtered.map((c, i) => (
               <Fragment key={c.label}>
                 {(i === 0 || (c.cli && !filtered[i - 1].cli)) && <div className="ttl">{c.cli ? cliName : 'Volitt'}</div>}
@@ -178,65 +179,65 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
           <div className="attachments">
             {files.map((f) => (
               <span className="attach" key={f} title={f}>{/\.(png|jpe?g|gif|webp|bmp)$/i.test(f) ? <img src={fileUrl(f)} alt="" /> : <Paperclip size={12} />}{f.split(/[\\/]/).pop()}
-                <button className="icon-btn sm" aria-label="Remover anexo" onClick={() => setFiles(files.filter((x) => x !== f))}><X size={12} /></button></span>
+                <button className="icon-btn sm" aria-label={t('Remover anexo')} onClick={() => setFiles(files.filter((x) => x !== f))}><X size={12} /></button></span>
             ))}
           </div>
         )}
-        <textarea ref={ta} rows={1} value={text} placeholder={placeholder} aria-label="Mensagem"
+        <textarea ref={ta} rows={1} value={text} placeholder={placeholder} aria-label={t('Mensagem')}
           onChange={(e) => setText(e.target.value)} onKeyDown={onKey} />
         <div className="bar">
-          <button className="icon-btn" title="Adicionar arquivos" aria-label="Adicionar arquivos" onClick={addFiles}><Plus size={17} /></button>
+          <button className="icon-btn" title={t('Adicionar arquivos')} aria-label={t('Adicionar arquivos')} onClick={addFiles}><Plus size={17} /></button>
 
-          <div className="seg" role="radiogroup" aria-label="Destino">
+          <div className="seg" role="radiogroup" aria-label={t('Destino')}>
             {([0, 1] as const).map((i) => (
               <button key={i} role="radio" aria-checked={target === i} className={target === i ? 'on' : ''} title={`Ctrl+${i + 1}`} onClick={() => p.onTarget(i)}>
                 <span className="dot" style={{ background: sideColor(i) }} />{names[i]}
               </button>
             ))}
-            <button role="radio" aria-checked={target === 'team'} className={target === 'team' ? 'on' : ''} title="Ctrl+3" onClick={() => p.onTarget('team')}><Users size={13} />Equipe</button>
+            <button role="radio" aria-checked={target === 'team'} className={target === 'team' ? 'on' : ''} title="Ctrl+3" onClick={() => p.onTarget('team')}><Users size={13} />{t('Equipe')}</button>
           </div>
 
           <span className="sep" />
           {target === 'team' && (
-            <div className="seg" aria-label="Agente que você está configurando" title="Qual agente os seletores ao lado configuram">
+            <div className="seg" aria-label={t('Agente que você está configurando')} title={t('Qual agente os seletores ao lado configuram')}>
               {([0, 1] as const).map((i) => (
                 <button key={i} className={cfgSide === i ? 'on' : ''} onClick={() => setCfgSide(i)}>
                   <Glyph kind={agentOf(i)?.kind} name={names[i]} size={16} />
-                  {i === conv.coordinator ? 'Coord.' : 'Impl.'}
+                  {i === conv.coordinator ? t('Coord.') : t('Impl.')}
                 </button>
               ))}
             </div>
           )}
           {target === 'team' && (
-            <button className="icon-btn" title="Trocar papéis" aria-label="Trocar papéis" onClick={() => p.onCommand('trocar')}><ArrowRightLeft size={15} /></button>
+            <button className="icon-btn" title={t('Trocar papéis')} aria-label={t('Trocar papéis')} onClick={() => p.onCommand('trocar')}><ArrowRightLeft size={15} /></button>
           )}
 
-          <button className="ctl" {...ctl('model')} title={caps.modelNote}><Bot size={14} /><span className="val">{label(models, pane.model, 'Modelo padrão', modelLabel)}</span></button>
-          <button className={`ctl ${efforts ? '' : 'na'}`} {...ctl('effort')}><Zap size={14} /><span className="val">{efforts ? label(efforts, pane.effort, 'Esforço padrão') : 'Sem esforço'}</span></button>
-          <button className="ctl" {...ctl('mode')}><Shield size={14} /><span className="val">{pane.mode ? label(modes, pane.mode, pane.mode) : 'Permissões padrão'}</span></button>
+          <button className="ctl" {...ctl('model')} title={caps.modelNote && t(caps.modelNote)}><Bot size={14} /><span className="val">{label(models, pane.model, t('Modelo padrão'), modelLabel)}</span></button>
+          <button className={`ctl ${efforts ? '' : 'na'}`} {...ctl('effort')}><Zap size={14} /><span className="val">{efforts ? label(efforts, pane.effort, t('Esforço padrão')) : t('Sem esforço')}</span></button>
+          <button className="ctl" {...ctl('mode')}><Shield size={14} /><span className="val">{pane.mode ? label(modes, pane.mode, pane.mode) : t('Permissões padrão')}</span></button>
 
           <span className="grow" />
-          <button className="usage-btn" {...ctl('usage')} aria-label="Uso e limites" title="Uso e limites">
+          <button className="usage-btn" {...ctl('usage')} aria-label={t('Uso e limites')} title={t('Uso e limites')}>
             <span className={`ring ${maxUtil == null ? 'na' : ''}`} style={{ ['--p' as any]: Math.round((maxUtil ?? 0) * 100), ['--c' as any]: usageColor(maxUtil ?? 0) }} />
             {maxUtil != null ? `${Math.round(maxUtil * 100)}%` : <Gauge size={14} />}
           </button>
           {p.busy
-            ? <button className="send stop" onClick={p.onStop} aria-label="Parar (Esc)" title="Parar (Esc)"><Square size={13} fill="currentColor" /></button>
-            : <button className="send" onClick={submit} disabled={!text.trim()} aria-label="Enviar (Enter)" title="Enviar (Enter)">
+            ? <button className="send stop" onClick={p.onStop} aria-label={t('Parar (Esc)')} title={t('Parar (Esc)')}><Square size={13} fill="currentColor" /></button>
+            : <button className="send" onClick={submit} disabled={!text.trim()} aria-label={t('Enviar (Enter)')} title={t('Enviar (Enter)')}>
                 <SendArrow target={target} /></button>}
         </div>
 
         <Popover anchor={anchors.current.model} open={openKey === 'model'} onClose={() => setOpenKey(null)}>
-          <OptionList options={models} value={pane.model} onPick={(id) => patch('model', id, 'Modelo')} />
+          <OptionList options={models} value={pane.model} onPick={(id) => patch('model', id, t('Modelo'))} />
         </Popover>
         <Popover anchor={anchors.current.effort} open={openKey === 'effort'} onClose={() => setOpenKey(null)}>
           {efforts
-            ? <OptionList options={efforts} value={pane.effort} onPick={(id) => patch('effort', id, 'Esforço')} />
-            : <div className="note warn">{caps.effortUnavailable ?? 'Este modelo não tem esforço.'}</div>}
+            ? <OptionList options={efforts} value={pane.effort} onPick={(id) => patch('effort', id, t('Esforço'))} />
+            : <div className="note warn">{caps.effortUnavailable ? t(caps.effortUnavailable) : t('Este modelo não tem esforço.')}</div>}
         </Popover>
         <Popover anchor={anchors.current.mode} open={openKey === 'mode'} onClose={() => setOpenKey(null)}>
-          <OptionList options={modes} value={pane.mode} onPick={(id) => patch('mode', id, 'Modo')} />
-          {target === 'team' && side === conv.coordinator && <div className="note">Coordenadora: só leitura.</div>}
+          <OptionList options={modes} value={pane.mode} onPick={(id) => patch('mode', id, t('Modo'))} />
+          {target === 'team' && side === conv.coordinator && <div className="note">{t('Coordenadora: só leitura.')}</div>}
         </Popover>
         <Popover anchor={anchors.current.usage} open={openKey === 'usage'} onClose={() => setOpenKey(null)} align="end" className="usage-pop">
           {([0, 1] as const).map((i) => {
@@ -251,21 +252,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
 
 function UsageDetail({ agent, side, usage }: { agent: AgentDef; side: 0 | 1; usage?: UsageSnapshot }) {
   const caps = capabilitiesFor(agent.kind)
-  const plan = usage?.plan === 'subscription' ? 'Assinatura' : usage?.plan === 'api' ? 'API (cobrança por uso)' : null
+  const plan = usage?.plan === 'subscription' ? t('Assinatura') : usage?.plan === 'api' ? t('API (cobrança por uso)') : null
   const r = usage?.lastRun
   return (
     <div className="usage-agent">
       <div className="hd"><Glyph kind={agent.kind} name={agent.name} side={side} size={20} />{agent.name}
-        {usage?.updatedAt ? <span className="upd" title="Atualizado">{fmtAgo(usage.updatedAt)}</span> : null}
+        {usage?.updatedAt ? <span className="upd" title={t('Atualizado')}>{fmtAgo(usage.updatedAt)}</span> : null}
         {plan && <span className="plan">{plan}</span>}</div>
       {usage?.windows?.length
         ? <div className="wins">{usage.windows.map((w) => (
             <div className="win" key={w.id} title={w.resetsAt ? fmtIn(w.resetsAt) : undefined}>
-              <div className="row"><span className="lbl">{w.label}</span><b>{w.utilization != null ? `${Math.round(w.utilization * 100)}%` : '—'}</b></div>
+              <div className="row"><span className="lbl">{t(w.label)}</span><b>{w.utilization != null ? `${Math.round(w.utilization * 100)}%` : '—'}</b></div>
               <div className="meter"><i style={{ width: `${Math.round((w.utilization ?? 0) * 100)}%`, ['--c' as any]: usageColor(w.utilization ?? 0) }} /></div>
-              <div className="reset">{w.resetsAt ? fmtIn(w.resetsAt) : 'sem uso'}</div>
+              <div className="reset">{w.resetsAt ? fmtIn(w.resetsAt) : t('sem uso')}</div>
             </div>))}</div>
-        : <div className="na-note">{caps.quota ? 'Aparece após a primeira mensagem.' : 'Este CLI não informa a cota.'}</div>}
+        : <div className="na-note">{caps.quota ? t('Aparece após a primeira mensagem.') : t('Este CLI não informa a cota.')}</div>}
       {r && <div className="run">Última: {fmtTokens(r.input)} entrada · {fmtTokens(r.output)} saída{r.durationMs ? ` · ${fmtDur(r.durationMs)}` : ''}
         {usage?.plan === 'api' && r.costUSD != null && <> · US$ {r.costUSD.toFixed(4)}</>}</div>}
     </div>

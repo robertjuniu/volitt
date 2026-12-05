@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
+import { t } from '../shared/i18n.ts'
 
 /** Pasta de skills de cada CLI (uma subpasta com SKILL.md por skill). */
 export function skillsDir(flavor: string): string | null {
@@ -37,10 +38,10 @@ export function listSkills(flavor: string) {
 /** Copia a pasta escolhida (precisa ter SKILL.md) para a pasta de skills da CLI. */
 export function addSkill(flavor: string, src: string): { ok: boolean; error?: string } {
   const dir = skillsDir(flavor)
-  if (!dir) return { ok: false, error: 'Esta CLI não tem pasta de skills.' }
-  if (!existsSync(join(src, 'SKILL.md'))) return { ok: false, error: 'A pasta precisa ter um SKILL.md.' }
+  if (!dir) return { ok: false, error: t('Esta CLI não tem pasta de skills.') }
+  if (!existsSync(join(src, 'SKILL.md'))) return { ok: false, error: t('A pasta precisa ter um SKILL.md.') }
   const dest = join(dir, basename(src))
-  if (existsSync(dest)) return { ok: false, error: `Já existe uma skill "${basename(src)}".` }
+  if (existsSync(dest)) return { ok: false, error: t('Já existe uma skill "{name}".', { name: basename(src) }) }
   mkdirSync(dir, { recursive: true })
   cpSync(src, dest, { recursive: true })
   return { ok: true }

@@ -7,6 +7,7 @@ import { basename, join } from 'node:path'
 import { safeStorage } from 'electron'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import type { AgentDef, CmdResult, Connection } from '../shared/types'
+import { getLang, t } from '../shared/i18n'
 
 export interface Proc {
   write(s: string): void
@@ -131,7 +132,7 @@ export function sshClient(c: Connection): Promise<Client> {
         pool.delete(c.id)
         const fp = learnedFingerprints.get(c.id)
         rej(c.hostFingerprint && fp && fp !== c.hostFingerprint
-          ? new Error(`A chave do servidor mudou (esperada ${c.hostFingerprint}, recebida ${fp}). Conexão recusada por segurança.`)
+          ? new Error(t('A chave do servidor mudou (esperada {expected}, recebida {got}). Conexão recusada por segurança.', { expected: c.hostFingerprint, got: fp }))
           : e)
       })
       .on('close', () => { if (pool.get(c.id) === p) pool.delete(c.id) })
@@ -187,8 +188,8 @@ export async function spawnProc(c: Connection, command: string, args: string[], 
   if (c.kind === 'ssh') return spawnSsh(c, command, args, cwd)
   cwd = localDir(cwd)
   const path = await resolveLocal(command)
-  if (!path) throw Object.assign(new Error(`"${command}" não foi encontrado neste computador.`), { missing: true })
-  if (cwd && !existsSync(cwd)) throw new Error(`Pasta não encontrada: ${cwd}`)
+  if (!path) throw Object.assign(new Error(t('"{cmd}" não foi encontrado neste computador.', { cmd: command })), { missing: true })
+  if (cwd && !existsSync(cwd)) throw new Error(t('Pasta não encontrada: {path}', { path: cwd }))
   return spawnLocal(path, args, cwd || homedir())
 }
 
@@ -199,7 +200,7 @@ export async function runShell(c: Connection, cwd: string, command: string, time
   if (c.kind === 'ssh') proc = await spawnSsh(c, '', [], cwd, command)
   else {
     const dir = !cwd ? homedir() : localDir(cwd)
-    if (!existsSync(dir)) return { code: -1, stdout: '', stderr: `Pasta não encontrada: ${dir}`, timedOut: false, durationMs: 0 }
+    if (!existsSync(dir)) return { code: -1, stdout: '', stderr: t('Pasta não encontrada: {path}', { path: dir }), timedOut: false, durationMs: 0 }
     const child = spawn(command, { cwd: dir, shell: true, windowsHide: true })
     let out = '', err = ''
     child.stdout.setEncoding('utf8').on('data', (d) => { out += d; onOutput?.(d) })
@@ -258,21 +259,21 @@ export function resumeArgs(kind: AgentDef['kind'], command: string, sessionId?: 
 
 /** Abre uma janela de terminal rodando a CLI (local ou na VPS por SSH), na pasta indicada. */
 export async function openTerminal(c: Connection, a: AgentDef, args: string[], cwd: string, what: string): Promise<void> {
-  if (!isWin) throw new Error('Disponível só no Windows.')
+  if (!isWin) throw new Error(t('Disponível só no Windows.'))
   // Tudo aqui entra numa linha do cmd: só aceitamos caracteres seguros.
-  if (args.some((x) => !/^[\w.:@=/-]+$/.test(x))) throw new Error('Argumento inválido.')
+  if (args.some((x) => !/^[\w.:@=/-]+$/.test(x))) throw new Error(t('Argumento inválido.'))
   let line: string, dir = homedir()
   if (c.kind === 'ssh') {
-    if (!/^[\w.\/~-]+$/.test(a.command)) throw new Error('Comando do agente inválido para SSH.')
-    if (!/^[\w.:-]+$/.test(c.host ?? '') || !/^[\w.-]+$/.test(c.user ?? '')) throw new Error('Host ou usuário SSH inválido.')
-    if (c.keyPath?.includes('"')) throw new Error('Caminho da chave inválido.')
-    if (!/^[\w.\/~ -]*$/.test(cwd)) throw new Error('Pasta inválida.')
+    if (!/^[\w.\/~-]+$/.test(a.command)) throw new Error(t('Comando do agente inválido para SSH.'))
+    if (!/^[\w.:-]+$/.test(c.host ?? '') || !/^[\w.-]+$/.test(c.user ?? '')) throw new Error(t('Host ou usuário SSH inválido.'))
+    if (c.keyPath?.includes('"')) throw new Error(t('Caminho da chave inválido.'))
+    if (!/^[\w.\/~ -]*$/.test(cwd)) throw new Error(t('Pasta inválida.'))
     const key = c.auth === 'key' && c.keyPath ? ` -i "${c.keyPath.replace(/^~(?=[\\/])/, homedir())}"` : ''
     const cd = cwd && cwd !== '~' ? `cd ${cwd.replace(/ /g, '\\ ')} && ` : ''
     line = `ssh -t${c.port && c.port !== 22 ? ` -p ${Number(c.port)}` : ''}${key} ${c.user}@${c.host} "bash -lc '${cd}${[a.command, ...args].join(' ')}'"`
   } else {
     const path = await resolveLocal(a.command)
-    if (!path) throw new Error(`"${a.command}" não foi encontrado neste computador.`)
+    if (!path) throw new Error(t('"{cmd}" não foi encontrado neste computador.', { cmd: a.command }))
     line = `"${path}"${args.length ? ' ' + args.join(' ') : ''}`
     const d = cwd ? localDir(cwd) : homedir()
     if (existsSync(d)) dir = d
@@ -287,7 +288,7 @@ export async function runCli(c: Connection, a: AgentDef, args: string[], timeout
   if (c.kind === 'ssh') return runShell(c, '~', [a.command, ...args].map(shq).join(' '), timeoutMs, undefined, true)
   const t0 = Date.now()
   const path = await resolveLocal(a.command)
-  if (!path) return { code: 127, stdout: '', stderr: `"${a.command}" não foi encontrado.`, timedOut: false, durationMs: 0 }
+  if (!path) return { code: 127, stdout: '', stderr: t('"{cmd}" não foi encontrado.', { cmd: a.command }), timedOut: false, durationMs: 0 }
   return new Promise((res) => {
     const child = spawn(path, args, { cwd: homedir(), windowsHide: true, shell: /\.(cmd|bat)$/i.test(path) })
     let out = '', err = '', timedOut = false
@@ -302,9 +303,14 @@ export async function runCli(c: Connection, a: AgentDef, args: string[], timeout
 
 // ---------- Título da conversa ----------
 
-const TITLE_PROMPT = 'Você dá títulos a conversas. Responda só com um título curto em português (2 a 6 palavras) que resuma o assunto. Sem aspas, sem ponto final, sem explicações.'
+// Título e resumo saem no idioma da interface.
+const TITLE_PROMPT = () => getLang() === 'en'
+  ? 'You name conversations. Reply with only a short title in English (2 to 6 words) that sums up the subject. No quotes, no final period, no explanations.'
+  : 'Você dá títulos a conversas. Responda só com um título curto em português (2 a 6 palavras) que resuma o assunto. Sem aspas, sem ponto final, sem explicações.'
 
-const SUMMARY_PROMPT = 'Você resume conversas para a memória de um projeto. Em português, em até 5 linhas curtas, diga o assunto, as decisões tomadas, o que foi feito e o que ficou pendente. Só fatos úteis para continuar o trabalho; sem introdução.'
+const SUMMARY_PROMPT = () => getLang() === 'en'
+  ? 'You summarize conversations for a project memory. In English, in up to 5 short lines, state the subject, the decisions made, what was done and what is still pending. Only facts useful to continue the work; no introduction.'
+  : 'Você resume conversas para a memória de um projeto. Em português, em até 5 linhas curtas, diga o assunto, as decisões tomadas, o que foi feito e o que ficou pendente. Só fatos úteis para continuar o trabalho; sem introdução.'
 
 /** Roda um CLI uma vez e devolve o stdout (ou null em falha/tempo esgotado). */
 function runOnce(path: string, args: string[], stdin: string | null, timeoutMs = 60000): Promise<string | null> {
@@ -347,12 +353,12 @@ async function askCheap(system: string, text: string, max: number): Promise<stri
 
 /** Título curto (2 a 6 palavras). */
 export async function makeTitle(text: string): Promise<string | null> {
-  const t = await askCheap(TITLE_PROMPT, text, 400)
+  const t = await askCheap(TITLE_PROMPT(), text, 400)
   return t?.split('\n')[0]?.replace(/^["'“”*#\s]+|["'“”*.\s]+$/g, '').slice(0, 60) || null
 }
 
 /** Resumo de uma conversa para a memória do projeto. */
-export const makeSummary = (text: string) => askCheap(SUMMARY_PROMPT, text, 900)
+export const makeSummary = (text: string) => askCheap(SUMMARY_PROMPT(), text, 900)
 
 const SUGGEST_PROMPT = 'Você escolhe modelo e esforço para os dois agentes de programação de um projeto. Pese custo e dificuldade: trabalho simples e repetitivo pede modelo rápido e esforço baixo; arquitetura, bugs difíceis ou código grande pedem modelo forte e esforço alto. O coordenador revisa e planeja; o outro implementa. Use só ids que aparecem nas listas (effort vazio se o modelo não tiver esforço). Responda só com JSON, sem texto fora dele: {"a":{"model":"id","effort":"id"},"b":{"model":"id","effort":"id"},"porque":"uma frase curta em português"}'
 

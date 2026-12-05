@@ -1,5 +1,6 @@
 // Diagnóstico: o CLI existe nesta conexão? Qual versão? Está logado?
 import type { AgentDef, Connection, Detection } from '../shared/types'
+import { t } from '../shared/i18n'
 import { modelLabel, parseVariantModels } from './adapters'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -19,12 +20,12 @@ export async function detect(c: Connection, a: AgentDef): Promise<Detection> {
     let exe: string
     if (c.kind === 'local') {
       const p = await resolveLocal(a.command)
-      if (!p) return { ...base, hint: INSTALL_HINT[a.kind] }
+      if (!p) return { ...base, hint: t(INSTALL_HINT[a.kind]) }
       exe = `"${p}"`
       base.path = p
     } else {
       const r = await runShell(c, '~', `command -v ${shq(a.command)}`, 20000)
-      if (r.code !== 0) return { ...base, hint: INSTALL_HINT[a.kind] + ' Se já está instalado, confira o PATH.' }
+      if (r.code !== 0) return { ...base, hint: `${t(INSTALL_HINT[a.kind])} ${t('Se já está instalado, confira o PATH.')}` }
       base.path = r.stdout.trim().split('\n').pop()
       exe = shq(a.command)
     }
@@ -53,21 +54,21 @@ async function loginState(c: Connection, a: AgentDef, exe: string): Promise<Dete
     const r = await runShell(c, '~', `${exe} auth status`, 20000)
     try {
       const j = JSON.parse(r.stdout)
-      if (!j.loggedIn) return { ok: false, label: 'Sem login: rode "claude" e use /login.' }
+      if (!j.loggedIn) return { ok: false, label: t('Sem login: rode "claude" e use /login.') }
       // loginExpiresAt é a validade do login (renova sozinho), não a da assinatura: não mostramos.
       const plan = j.subscriptionType ? ' ' + String(j.subscriptionType).replace(/^\w/, (c: string) => c.toUpperCase()) : ''
-      const how = j.authMethod === 'claude.ai' ? `Assinatura Claude${plan}` : j.authMethod === 'api_key' || j.apiKeySource ? 'Chave de API (cobrança por uso)' : j.authMethod
+      const how = j.authMethod === 'claude.ai' ? t('Assinatura Claude{plan}', { plan }) : j.authMethod === 'api_key' || j.apiKeySource ? t('Chave de API (cobrança por uso)') : j.authMethod
       return { ok: true, label: how }
     } catch { return { ok: null, label: 'Login desconhecido' } }
   }
   if (a.kind === 'codex') {
     const r = await runShell(c, '~', `${exe} login status`, 20000)
-    const t = (r.stdout + r.stderr).trim()
-    if (/logged in using chatgpt/i.test(t)) return { ok: true, label: 'Assinatura ChatGPT' }
-    if (/logged in/i.test(t)) return { ok: true, label: t.split('\n')[0] }
-    return { ok: false, label: 'Sem login: rode "codex login".' }
+    const out = (r.stdout + r.stderr).trim()
+    if (/logged in using chatgpt/i.test(out)) return { ok: true, label: t('Assinatura ChatGPT') }
+    if (/logged in/i.test(out)) return { ok: true, label: out.split('\n')[0] }
+    return { ok: false, label: t('Sem login: rode "codex login".') }
   }
-  return { ok: null, label: 'Confirmado na primeira mensagem' }
+  return { ok: null, label: t('Confirmado na primeira mensagem') }
 }
 
 /** Modelos liberados para a conta (o config.toml pode apontar para um que a conta não tem). */

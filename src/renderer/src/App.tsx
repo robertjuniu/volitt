@@ -1,4 +1,5 @@
 import { ArrowRight, Folder, FolderKanban, PanelLeftOpen, PanelRight, Server, Sparkles, Square, Users } from 'lucide-react'
+import { setLang, systemLang, t, type Lang } from '../../shared/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentDef, Connection, Detection } from '../../shared/types'
 import { Activity, fileUrl, normUrl } from './Activity'
@@ -43,8 +44,8 @@ export default function App() {
 
   const toast = useCallback((text: string) => {
     const id = uid()
-    setToasts((t) => [...t, { id, text }])
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 2000)
+    setToasts((list) => [...list, { id, text }])
+    setTimeout(() => setToasts((list) => list.filter((x) => x.id !== id)), 2000)
   }, [])
 
   // ---------- Tema ----------
@@ -58,6 +59,10 @@ export default function App() {
   const resolved: 'light' | 'dark' = themePref === 'system' ? (systemDark ? 'dark' : 'light') : themePref
   const prefsLoaded = !!state
   const skin = state?.settings.skin ?? 'moderno'
+  // Idioma: o escolhido ou, sem escolha, o do Windows. Definido antes de desenhar os filhos.
+  const lang: Lang = state?.settings.lang ?? systemLang(navigator.language)
+  setLang(lang)
+  useEffect(() => { document.documentElement.lang = lang === 'en' ? 'en' : 'pt-BR'; if (prefsLoaded) api.setLang(lang) }, [lang, prefsLoaded])
   useEffect(() => {
     document.documentElement.dataset.theme = resolved
     document.documentElement.dataset.skin = skin
@@ -156,8 +161,8 @@ export default function App() {
     if (key === lastPhase.current) return
     lastPhase.current = key
     const ci = conv.coordinator
-    if (teamRun.phase === 'Implementando') setFly({ id: uid(), from: ci, label: teamRun.round > 1 ? 'Correções' : 'Tarefa' })
-    if (teamRun.phase === 'Revisando') setFly({ id: uid(), from: (1 - ci) as 0 | 1, label: 'Resultado' })
+    if (teamRun.phase === 'Implementando') setFly({ id: uid(), from: ci, label: teamRun.round > 1 ? t('Correções') : t('Tarefa') })
+    if (teamRun.phase === 'Revisando') setFly({ id: uid(), from: (1 - ci) as 0 | 1, label: t('Resultado') })
   }, [teamRun, conv])
 
   // ---------- Bandeja ----------
@@ -172,7 +177,7 @@ export default function App() {
   // Abre o terminal com o login; ao voltar para o Volitt, confere de novo.
   const loginAgent = useCallback(async (c: Connection, a: AgentDef) => {
     const r = await api.login(c, a)
-    if (!r.ok) return toast(r.error ?? 'Não deu para abrir o terminal.')
+    if (!r.ok) return toast(r.error ?? t('Não deu para abrir o terminal.'))
     toast('Conclua o login na janela que abriu.')
     window.addEventListener('focus', () => runDetect(c.id, [a.id]), { once: true })
   }, [toast, runDetect])
@@ -185,7 +190,7 @@ export default function App() {
     const pane = c.panes[i], a = s.agents.find((x) => x.id === pane.agentId), cn = s.connections.find((x) => x.id === c.connectionId)
     if (!a || !cn) return
     api.openTerminal(cn, a, pane.cwd ?? c.path, pane.sessionKey === sessionKey(c, pane) ? pane.sessionId : undefined)
-      .then((r) => toast(r.ok ? 'Abrindo no terminal…' : r.error ?? 'Não deu para abrir o terminal.'))
+      .then((r) => toast(r.ok ? t('Abrindo no terminal…') : r.error ?? t('Não deu para abrir o terminal.')))
   }
 
   // ---------- Ações ----------
@@ -212,7 +217,7 @@ export default function App() {
     if (c.target === 'team') engine.runTeam(c.id, p.text, p.files)
     else engine.send(c.id, c.target, p.text, { share: true, attachments: p.files })
   }, [state?.conversations]) // eslint-disable-line react-hooks/exhaustive-deps
-  const setTarget = (t: 0 | 1 | 'team') => { if (conv) { update((s) => mapConv(s, conv.id, (c) => ({ ...c, target: t }))); if (t !== 'team') { setTab(t); setFocusSide(t) } } }
+  const setTarget = (to: 0 | 1 | 'team') => { if (conv) { update((s) => mapConv(s, conv.id, (c) => ({ ...c, target: to }))); if (to !== 'team') { setTab(to); setFocusSide(to) } } }
   const patchPane = (idx: 0 | 1, patch: Partial<PaneCfg>) => conv && update((s) => {
     const next = mapPane(s, conv.id, idx, (p) => ({ ...p, ...patch }))
     const p = next.conversations.find((c) => c.id === conv.id)!.panes[idx]
@@ -231,7 +236,7 @@ export default function App() {
   }
   const changeAgent = (idx: 0 | 1, agentId: string) => {
     const name = state!.agents.find((a) => a.id === agentId)?.name
-    restartSide(idx, paneCfg(agentId, state!), (carried, from) => (carried ? `Agente: ${name}. Ele recebe o resumo do que ${from} fez aqui.` : `Agente: ${name}. Nova sessão.`))
+    restartSide(idx, paneCfg(agentId, state!), (carried, from) => (carried ? t('Agente: {name}. Ele recebe o resumo do que {from} fez aqui.', { name, from }) : t('Agente: {name}. Nova sessão.', { name })))
     if (connection) runDetect(connection.id, [agentId])
   }
   // Branch separada: cada lado pode trabalhar num git worktree próprio, sem desfazer o que o outro mexe.
@@ -241,14 +246,14 @@ export default function App() {
     const branch = `volitt/${slug}-${'ab'[idx]}-${uid().slice(0, 4)}`
     toast('Criando a branch…')
     const r = await api.gitWorktree(connection, conv.path, branch)
-    if (!r.ok || !r.path) return toast(r.error ?? 'Não deu para criar a branch.')
-    restartSide(idx, { cwd: r.path, branch }, () => `Lado ${'AB'[idx]} agora trabalha na branch ${branch}, em ${r.path}.`,
-      `Este lado passou a trabalhar no git worktree da branch ${branch} (${r.path}); a sessão anterior ficou na pasta principal.`)
+    if (!r.ok || !r.path) return toast(r.error ?? t('Não deu para criar a branch.'))
+    restartSide(idx, { cwd: r.path, branch }, () => t('Lado {side} agora trabalha na branch {branch}, em {path}.', { side: 'AB'[idx], branch, path: r.path }),
+      t('Este lado passou a trabalhar no git worktree da branch {branch} ({path}); a sessão anterior ficou na pasta principal.', { branch, path: r.path }))
   }
   const leaveBranch = (idx: 0 | 1) => {
     const b = conv?.panes[idx].branch
-    restartSide(idx, { cwd: undefined, branch: undefined }, () => `Lado ${'AB'[idx]} voltou à pasta principal. A branch ${b} continua no git.`,
-      `Este lado voltou à pasta principal do projeto; antes trabalhava na branch ${b}.`)
+    restartSide(idx, { cwd: undefined, branch: undefined }, () => t('Lado {side} voltou à pasta principal. A branch {branch} continua no git.', { side: 'AB'[idx], branch: b }),
+      t('Este lado voltou à pasta principal do projeto; antes trabalhava na branch {branch}.', { branch: b }))
   }
   const send = (text: string, files: string[]) => {
     if (!conv) return
@@ -271,7 +276,7 @@ export default function App() {
       case 'sessao': {
         const idx = conv.target === 'team' ? focusSide : conv.target
         update((s) => mapPane(s, conv.id, idx, (p) => ({ ...p, sessionId: undefined, sessionKey: undefined })))
-        return engine.appMsg(conv.id, idx, [{ k: 'text', text: 'Sessão reiniciada.' }])
+        return engine.appMsg(conv.id, idx, [{ k: 'text', text: t('Sessão reiniciada.') }])
       }
       case 'nova': return goHome()
       case 'terminal': return openInTerminal(conv.target === 'team' ? focusSide : conv.target)
@@ -330,7 +335,7 @@ export default function App() {
 
   const narrow = width < NARROW
   const agentOf = (i: 0 | 1) => conv && state.agents.find((a) => a.id === conv.panes[i].agentId)
-  const peerName = (i: 0 | 1) => (from?: string) => from ?? agentOf((1 - i) as 0 | 1)?.name ?? 'outro agente'
+  const peerName = (i: 0 | 1) => (from?: string) => from ?? agentOf((1 - i) as 0 | 1)?.name ?? t('outro agente')
   const renderPane = (i: 0 | 1, style?: React.CSSProperties) => conv && (
     <ChatPane key={`${conv.id}-${i}`} idx={i} pane={conv.panes[i]} agent={agentOf(i)} agents={state.agents}
       detection={connection && detections[detectKey(connection.id, conv.panes[i].agentId)]}
@@ -348,7 +353,7 @@ export default function App() {
   const phases = ['Coordenando', 'Implementando', 'Testando', 'Revisando']
 
   return (
-    <div className="app">
+    <div className="app" key={lang}>
       <Sidebar ref={searchRef} state={state} open={state.settings.sidebarOpen} running={running} resolvedTheme={resolved}
         onSelect={(id) => update((s) => ({ ...s, activeId: id }))} onNew={goHome}
         onNewProject={() => setProjDlg({})} onEditProject={(p) => setProjDlg({ profile: p })}
@@ -357,30 +362,30 @@ export default function App() {
         onPin={(id, pinned) => update((s) => mapConv(s, id, (c) => ({ ...c, pinned })))}
         onMove={(id, profileId) => update((s) => ({ ...mapConv(s, id, (c) => ({ ...c, profileId })), profiles: s.profiles.map((p) => ({ ...p, memory: p.memory?.filter((m) => m.convId !== id) })) }))}
         onDelete={(id) => { engine.stop(id); update((s) => ({ ...s, conversations: s.conversations.filter((c) => c.id !== id), activeId: s.activeId === id ? undefined : s.activeId, profiles: s.profiles.map((p) => ({ ...p, memory: p.memory?.filter((m) => m.convId !== id) })) })); toast('Conversa excluída.') }}
-        onArchive={(id, archived) => { update((s) => ({ ...mapConv(s, id, (c) => ({ ...c, archived })), activeId: archived && s.activeId === id ? undefined : s.activeId })); toast(archived ? 'Conversa arquivada.' : 'Conversa restaurada.') }}
+        onArchive={(id, archived) => { update((s) => ({ ...mapConv(s, id, (c) => ({ ...c, archived })), activeId: archived && s.activeId === id ? undefined : s.activeId })); toast(archived ? t('Conversa arquivada.') : t('Conversa restaurada.')) }}
         onSettings={() => setSettings('perfil')} onToggle={toggleSidebar} onTheme={toggleTheme}
         width={state.settings.sidebarWidth} onResizeStart={(e) => dragWidth(e, 'sidebarWidth', 1, 220, 480)} />
 
       <main className="main">
         <header className={`topbar ${conv ? "" : "bare"}`}>
           {!state.settings.sidebarOpen && <>
-            <button className="icon-btn" onClick={toggleSidebar} title="Mostrar barra (Ctrl+B)" aria-label="Mostrar barra lateral"><PanelLeftOpen size={17} /></button>
+            <button className="icon-btn" onClick={toggleSidebar} title={t('Mostrar barra (Ctrl+B)')} aria-label={t('Mostrar barra lateral')}><PanelLeftOpen size={17} /></button>
             <Logo size={18} />
           </>}
           {conv && <>
-            <input className="conv-title" value={conv.title} aria-label="Título da conversa"
+            <input className="conv-title" value={conv.title} aria-label={t('Título da conversa')}
               onChange={(e) => { const v = e.target.value; update((s) => mapConv(s, conv.id, (c) => ({ ...c, title: v }))) }}
-              onBlur={(e) => { if (!e.target.value.trim()) update((s) => mapConv(s, conv.id, (c) => ({ ...c, title: 'Sem título' }))) }}
+              onBlur={(e) => { if (!e.target.value.trim()) update((s) => mapConv(s, conv.id, (c) => ({ ...c, title: t('Sem título') }))) }}
               onKeyDown={(e) => { if (e.key === 'Enter') composer.current?.focus() }} />
             <span className="chip" title={conv.path}>
               {connection?.kind === 'ssh' ? <Server size={13} /> : <Folder size={13} />}
-              <span className="path">{conv.scratch ? 'Sem projeto' : conv.path}</span>
+              <span className="path">{conv.scratch ? t('Sem projeto') : conv.path}</span>
               {connection?.kind === 'ssh' && <span className="muted">· {connection.name}</span>}
             </span>
             {profile && <span className="chip"><FolderKanban size={13} />{profile.name}</span>}
           </>}
           <span className="spacer" />
-          {conv && <button className={`icon-btn ${state.settings.activityOpen ? 'on' : ''}`} title="Atividade" aria-label="Atividade" aria-pressed={state.settings.activityOpen}
+          {conv && <button className={`icon-btn ${state.settings.activityOpen ? 'on' : ''}`} title={t('Atividade')} aria-label={t('Atividade')} aria-pressed={state.settings.activityOpen}
             onClick={() => update((s) => ({ ...s, settings: { ...s.settings, activityOpen: !s.settings.activityOpen } }))}><PanelRight size={17} /></button>}
         </header>
 
@@ -389,10 +394,10 @@ export default function App() {
         {conv && teamRun && (
           <div className="team-banner" role="status">
             <Users size={14} />
-            <span className="steps">{phases.filter((p) => p !== 'Testando' || profile?.testCommand).map((p, i) => <span key={p}>{i > 0 && <ArrowRight size={11} style={{ margin: '0 4px', verticalAlign: -1 }} />}<span className={teamRun.phase === p ? 'on' : ''}>{p}</span></span>)}</span>
+            <span className="steps">{phases.filter((p) => p !== 'Testando' || profile?.testCommand).map((p, i) => <span key={p}>{i > 0 && <ArrowRight size={11} style={{ margin: '0 4px', verticalAlign: -1 }} />}<span className={teamRun.phase === p ? 'on' : ''}>{t(p)}</span></span>)}</span>
             {teamRun.round > 0 && <span className="muted">· rodada {teamRun.round} de {profile?.maxRounds ?? 3}</span>}
             <span className="grow" />
-            <button className="btn ghost" style={{ height: 26 }} onClick={() => engine.stop(conv.id)}><Square size={11} fill="currentColor" />Cancelar equipe</button>
+            <button className="btn ghost" style={{ height: 26 }} onClick={() => engine.stop(conv.id)}><Square size={11} fill="currentColor" />{t('Cancelar equipe')}</button>
           </div>
         )}
 
@@ -414,7 +419,7 @@ export default function App() {
         ) : (
           <div className="panes switch-in" key={conv.id} ref={panesRef} style={{ cursor: dragging ? 'col-resize' : undefined, userSelect: dragging ? 'none' : undefined }}>
             {renderPane(0, { flex: `${split} 1 0` })}
-            <div className={`divider ${dragging ? 'drag' : ''}`} role="separator" aria-orientation="vertical" aria-label="Ajustar largura dos chats" tabIndex={0}
+            <div className={`divider ${dragging ? 'drag' : ''}`} role="separator" aria-orientation="vertical" aria-label={t('Ajustar largura dos chats')} tabIndex={0}
               onMouseDown={startDrag} onDoubleClick={() => update((s) => ({ ...s, settings: { ...s.settings, split: 0.5 } }))}
               onKeyDown={(e) => { const d = e.key === 'ArrowLeft' ? -0.05 : e.key === 'ArrowRight' ? 0.05 : 0; if (d) update((s) => ({ ...s, settings: { ...s.settings, split: Math.min(0.75, Math.max(0.25, s.settings.split + d)) } })) }} />
             {renderPane(1, { flex: `${1 - split} 1 0` })}
@@ -436,7 +441,7 @@ export default function App() {
         )}
         </div>
         {conv && <Activity conv={conv} agents={state.agents} open={state.settings.activityOpen} width={activityWidth} full={full}
-          tab={state.settings.rightTab} onTab={(t) => update((s) => ({ ...s, settings: { ...s.settings, rightTab: t } }))}
+          tab={state.settings.rightTab} onTab={(tab) => update((s) => ({ ...s, settings: { ...s.settings, rightTab: tab } }))}
           tabs={previewTabsOf(conv)} active={conv.previewActive ?? 0}
           onTabs={(t, a) => update((s) => mapConv(s, conv.id, (c) => ({ ...c, previewTabs: t, previewActive: a, previewUrl: undefined })))}
           onFull={(on) => update((s) => ({ ...s, settings: { ...s.settings, previewFull: on } }))}
@@ -458,7 +463,7 @@ export default function App() {
             if (isNew) goHome(p)
           }} />
       )}
-      <div className="toast-zone" aria-live="polite">{toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}</div>
+      <div className="toast-zone" aria-live="polite">{toasts.map((x) => <div key={x.id} className="toast">{x.text}</div>)}</div>
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { ArrowLeftRight, ChevronDown, FolderPlus, Paperclip, X, Loader2, Monitor, Server, Users } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { connOptions } from './Settings'
+import { t } from '../../shared/i18n'
+import { connName, connOptions } from './Settings'
 import { fileUrl } from './Activity'
 import { api, filesFrom, paneCfg, type AppState, type PaneCfg, type Profile } from './state'
 import { FolderIcon, Glyph, Logo, OptionList, Popover, SendArrow, sideColor } from './ui'
@@ -34,7 +35,7 @@ export function Home({ state, preset, onStart, onNewProject }: { state: AppState
   useEffect(() => { const el = ta.current; if (el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + 'px' } }, [text])
 
   const name = (i: 0 | 1) => state.agents.find((a) => a.id === agents[i])
-  const projectOpts = [{ id: '', label: 'Sem projeto' }, ...state.profiles.map((p) => ({ id: p.id, label: p.name }))]
+  const projectOpts = [{ id: '', label: t('Sem projeto') }, ...state.profiles.map((p) => ({ id: p.id, label: p.name }))]
   const pickProject = (id: string) => {
     setMenu(null); setMsg('')
     const p = state.profiles.find((x) => x.id === id)
@@ -43,17 +44,17 @@ export function Home({ state, preset, onStart, onNewProject }: { state: AppState
   }
 
   const send = async () => {
-    const t = text.trim()
-    if (!t || busy) return
+    const body = text.trim()
+    if (!body || busy) return
     const dir = path.trim()
     if (ssh && dir) {
       setBusy(true)
       const r = await api.sshDirExists(conn, dir).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
       setBusy(false)
-      if (!r.ok) return setMsg(`Pasta não encontrada na VPS: ${r.error || 'verifique a conexão.'}`)
+      if (!r.ok) return setMsg(t('Pasta não encontrada na VPS: {error}', { error: r.error || t('verifique a conexão.') }))
     }
     const cfg = (i: 0 | 1) => (prof && prof.team[i].agentId === agents[i] ? prof.team[i] : paneCfg(agents[i], state))
-    onStart({ connectionId: conn.id, path: dir, a: cfg(0), b: cfg(1), profile: prof }, t, target, coord, files)
+    onStart({ connectionId: conn.id, path: dir, a: cfg(0), b: cfg(1), profile: prof }, body, target, coord, files)
   }
 
   const open = (m: Exclude<Menu, null>) => ({ ref: (el: HTMLElement | null) => { anchors.current[m] = el }, 'aria-expanded': menu === m, onClick: () => setMenu(menu === m ? null : m) })
@@ -61,7 +62,7 @@ export function Home({ state, preset, onStart, onNewProject }: { state: AppState
   return (
     <div className="home">
       <div className="home-inner">
-        <h1 className="home-greet"><Logo size={30} /><span>{prof ? `Qual o próximo passo de ${prof.name}?` : `Fala${state.settings.userName ? ` ${state.settings.userName}` : ''}! O que manda hoje?`}</span></h1>
+        <h1 className="home-greet"><Logo size={30} /><span>{prof ? t('Qual o próximo passo de {name}?', { name: prof.name }) : state.settings.userName ? t('Fala {name}! O que manda hoje?', { name: state.settings.userName }) : t('Fala! O que manda hoje?')}</span></h1>
         <div className={`home-box t-${target}`}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); takeFiles(e.clipboardData.files) } }}
           onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
@@ -70,36 +71,36 @@ export function Home({ state, preset, onStart, onNewProject }: { state: AppState
             <div className="attachments">
               {files.map((f) => (
                 <span className="attach" key={f} title={f}>{/\.(png|jpe?g|gif|webp|bmp)$/i.test(f) ? <img src={fileUrl(f)} alt="" /> : <Paperclip size={12} />}{f.split(/[\\/]/).pop()}
-                  <button className="icon-btn sm" aria-label="Remover anexo" onClick={() => setFiles(files.filter((x) => x !== f))}><X size={12} /></button></span>
+                  <button className="icon-btn sm" aria-label={t('Remover anexo')} onClick={() => setFiles(files.filter((x) => x !== f))}><X size={12} /></button></span>
               ))}
             </div>
           )}
-          <textarea ref={ta} rows={2} value={text} placeholder={target === 'team' ? 'Objetivo para a equipe' : 'O que vamos construir hoje?'} aria-label="Mensagem"
+          <textarea ref={ta} rows={2} value={text} placeholder={target === 'team' ? t('Objetivo para a equipe') : t('O que vamos construir hoje?')} aria-label={t('Mensagem')}
             onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() } }} />
           <div className="bar">
-            <div className="seg duo" role="radiogroup" aria-label="Destino">
+            <div className="seg duo" role="radiogroup" aria-label={t('Destino')}>
               {([0, 1] as const).map((i) => (
                 <span key={i} className={`duo-slot ${target === i || target === 'team' ? 'on' : ''}`}>
-                  <button role="radio" aria-checked={target === i} onClick={() => setTarget(i)} title={`Falar com ${name(i)?.name}`}>
+                  <button role="radio" aria-checked={target === i} onClick={() => setTarget(i)} title={t('Falar com {name}', { name: name(i)?.name })}>
                     <span className="dot" style={{ background: sideColor(i) }} /><Glyph kind={name(i)?.kind} name={name(i)?.name ?? '?'} size={16} />{name(i)?.name ?? agents[i]}
                   </button>
-                  <button className="drop" aria-label={`Trocar agente ${'AB'[i]}`} {...open(i === 0 ? 'a' : 'b')}><ChevronDown size={13} /></button>
+                  <button className="drop" aria-label={t('Trocar agente {side}', { side: 'AB'[i] })} {...open(i === 0 ? 'a' : 'b')}><ChevronDown size={13} /></button>
                 </span>
               ))}
-              <button role="radio" aria-checked={target === 'team'} className={target === 'team' ? 'on team' : ''} onClick={() => setTarget('team')} title="Uma coordena, a outra implementa"><Users size={13} />Equipe</button>
+              <button role="radio" aria-checked={target === 'team'} className={target === 'team' ? 'on team' : ''} onClick={() => setTarget('team')} title={t('Uma coordena, a outra implementa')}><Users size={13} />{t('Equipe')}</button>
             </div>
             <span className="grow" />
-            <button className="send" onClick={send} disabled={!text.trim() || busy} aria-label="Enviar (Enter)" title="Enviar (Enter)">{busy ? <Loader2 size={15} className="spin" /> : <SendArrow target={target} />}</button>
+            <button className="send" onClick={send} disabled={!text.trim() || busy} aria-label={t('Enviar (Enter)')} title={t('Enviar (Enter)')}>{busy ? <Loader2 size={15} className="spin" /> : <SendArrow target={target} />}</button>
           </div>
         </div>
 
         <div className="home-under">
-          <button className="ctl" {...open('folder')} title={prof?.path}><FolderIcon /><span className="val">{prof?.name ?? 'Sem projeto'}</span><ChevronDown size={13} /></button>
+          <button className="ctl" {...open('folder')} title={prof?.path}><FolderIcon /><span className="val">{prof?.name ?? t('Sem projeto')}</span><ChevronDown size={13} /></button>
           {target === 'team' && (
-            <button className="ctl" onClick={() => setCoord(coord === 0 ? 1 : 0)} title="Trocar papéis"><ArrowLeftRight size={14} /><span className="val">{name(coord)?.name} coordena</span></button>
+            <button className="ctl" onClick={() => setCoord(coord === 0 ? 1 : 0)} title={t('Trocar papéis')}><ArrowLeftRight size={14} /><span className="val">{t('{name} coordena', { name: name(coord)?.name })}</span></button>
           )}
           {state.connections.length > 1 && (
-            <button className="ctl" {...open('conn')}>{ssh ? <Server size={14} /> : <Monitor size={14} />}<span className="val">{conn.name}</span><ChevronDown size={13} /></button>
+            <button className="ctl" {...open('conn')}>{ssh ? <Server size={14} /> : <Monitor size={14} />}<span className="val">{connName(conn)}</span><ChevronDown size={13} /></button>
           )}
         </div>
         {msg && <div className="home-msg" role="alert">{msg}</div>}
@@ -114,7 +115,7 @@ export function Home({ state, preset, onStart, onNewProject }: { state: AppState
       <Popover anchor={anchors.current.folder} open={menu === 'folder'} onClose={() => setMenu(null)} placement="bottom">
         <OptionList options={projectOpts} value={prof?.id ?? ''} onPick={pickProject} />
         <hr />
-        <button className="item" onClick={() => { setMenu(null); onNewProject() }}><FolderPlus size={14} />Novo projeto</button>
+        <button className="item" onClick={() => { setMenu(null); onNewProject() }}><FolderPlus size={14} />{t('Novo projeto')}</button>
       </Popover>
       <Popover anchor={anchors.current.conn} open={menu === 'conn'} onClose={() => setMenu(null)} placement="bottom">
         <OptionList options={connOptions(state)} value={conn.id} onPick={(id) => { setConn(id); setProfileId(''); setPath(''); setMsg(''); setMenu(null) }} />

@@ -56,6 +56,8 @@ const api = {
   avatarFromPath: (file: string): Promise<string | null> => ipcRenderer.invoke('avatar:fromPath', file),
   setTheme: (mode: string, resolved: string, skin?: string) => ipcRenderer.invoke('theme:set', mode, resolved, skin),
   setZoom: (f: number) => ipcRenderer.invoke('zoom:set', f),
+  setLang: (l: string) => ipcRenderer.invoke('lang:set', l),
+  systemLang: (): Promise<'pt' | 'en'> => ipcRenderer.invoke('lang:system'),
   platform: process.platform
 }
 
