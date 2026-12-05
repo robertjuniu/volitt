@@ -391,6 +391,7 @@ export const EN: Record<string, string> = {
   'Planejar': 'Plan',
   'somente leitura, propõe um plano': 'read-only, proposes a plan',
   'Sem restrições': 'No restrictions',
+  'aprova tudo sem perguntar': 'approves everything without asking',
   'nunca pede aprovação': 'never asks for approval',
   'Somente leitura': 'Read-only',
   'Editar na pasta': 'Edit in the folder',

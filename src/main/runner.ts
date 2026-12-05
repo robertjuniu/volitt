@@ -126,6 +126,8 @@ class AcpSession {
   idle?: NodeJS.Timeout
   models: any
   modes: any
+  /** Modo "Sem restrições" do Volitt: aprova cada pedido de permissão do agente sem perguntar. */
+  autoApprove = false
 
   constructor(public key: string) {}
 
@@ -142,7 +144,7 @@ class AcpSession {
     const init = await this.request('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'Volitt', version: '0.1.0' }
+      clientInfo: { name: 'Volitt', version: app.getVersion() }
     })
     this.loadSession = !!init?.agentCapabilities?.loadSession
   }
@@ -171,6 +173,7 @@ class AcpSession {
       const tc = m.params?.toolCall ?? {}
       const reqId = `acp-${m.id}`
       this.perms.set(reqId, { rpcId: m.id, options: m.params?.options ?? [] })
+      if (this.autoApprove) return this.answer(reqId, true)
       this.emit({ t: 'permission', requestId: reqId, title: tc.title ?? t('Ação do agente'), detail: tc.rawInput ? JSON.stringify(tc.rawInput, null, 2) : undefined })
     } else if (m.id !== undefined && m.method) this.reply(m.id, undefined, { code: -32601, message: 'Não suportado pelo Volitt' })
   }
@@ -216,6 +219,8 @@ class AcpSession {
   dispose() { this.proc?.kill(); acpPool.delete(this.key) }
 }
 
+/** Modo próprio do Volitt para agentes ACP (não é um modo do agente). */
+export const BYPASS = 'volitt-bypass'
 const acpPool = new Map<string, AcpSession>()
 const ACP_IDLE_MS = 15 * 60 * 1000
 
@@ -257,7 +262,8 @@ async function runAcp(req: RunRequest, prompt: string, emit: Emit, markStopped: 
     try { await s.request('session/set_model', { sessionId: s.sessionId, modelId: req.model }); s.models.currentModelId = req.model }
     catch (e: any) { emit({ t: 'log', text: t('Não foi possível trocar o modelo: {error}', { error: e.message }) }) }
   }
-  if (req.mode && s.modes && s.modes.currentModeId !== req.mode) {
+  s.autoApprove = req.mode === BYPASS
+  if (req.mode && req.mode !== BYPASS && s.modes && s.modes.currentModeId !== req.mode) {
     try { await s.request('session/set_mode', { sessionId: s.sessionId, modeId: req.mode }); s.modes.currentModeId = req.mode }
     catch (e: any) { emit({ t: 'log', text: t('Não foi possível trocar o modo: {error}', { error: e.message }) }) }
   }

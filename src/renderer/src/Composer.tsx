@@ -56,7 +56,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
 
   const models: Option[] = useMemo(() => (agent ? modelOptions(state, agent.id, pane.model) : []), [state, agent, pane.model])
   const efforts = agent ? effortOptions(state, agent.id, pane.model) : undefined
-  const modes: Option[] = acp?.modes?.length ? [{ id: '', label: t('Padrão') }, ...acp.modes] : caps.modes
+  // ACP: os modos do agente + o "Sem restrições" do Volitt, que aprova tudo sem perguntar.
+  const modes: Option[] = agent?.kind === 'acp'
+    ? [{ id: '', label: t('Padrão') }, ...(acp?.modes ?? []), { id: 'volitt-bypass', label: t('Sem restrições'), hint: t('aprova tudo sem perguntar') }]
+    : caps.modes
   const label = (opts: Option[], id: string, fallback: string, fmt = (x: string) => x) => { const o = opts.find((x) => x.id === id); return o ? t(o.label) : id ? fmt(id) : fallback }
 
   const patch = (k: keyof PaneCfg, v: string, what: string) => {
