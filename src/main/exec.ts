@@ -195,8 +195,8 @@ async function spawnSsh(c: Connection, command: string, args: string[], cwd: str
 
 // ---------- API comum ----------
 
-/** ~ no começo do caminho local = pasta do usuário. */
-export const localDir = (p: string) => p.replace(/^~(?=[\/]|$)/, homedir())
+/** ~ no começo do caminho local (seguido de / ou \) = pasta do usuário. */
+export const localDir = (p: string) => p.replace(/^~(?=[\\/]|$)/, homedir())
 
 export async function spawnProc(c: Connection, command: string, args: string[], cwd: string): Promise<Proc> {
   if (c.kind === 'ssh') return spawnSsh(c, command, args, cwd)

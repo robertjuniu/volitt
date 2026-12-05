@@ -54,7 +54,7 @@ describe('localDir', () => {
     for (const p of ['', 'C:/a/~/b', '~user/x', 'x~/y']) assert.equal(localDir(p), p)
   })
 
-  test('~\\ no começo também vira a pasta do usuário', { todo: 'EXE-05' }, () => {
+  test('~\\ no começo também vira a pasta do usuário', () => {
     assert.equal(localDir('~\\x'), `${homedir()}\\x`)
   })
 })
