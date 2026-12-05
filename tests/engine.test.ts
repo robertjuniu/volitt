@@ -389,8 +389,8 @@ describe('send com contexto compartilhado', () => {
   })
 
   // Visto no app: o Codex falhou por cota e, no envio seguinte, B disse que não havia resposta do outro agente.
-  // Hoje o send marca peerSeenAt (e memSeenAt) antes de rodar, então um envio que falha consome o contexto.
-  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', { todo: 'CON-02' }, async (t) => {
+  // O send marcava peerSeenAt (e memSeenAt) antes de rodar, então um envio que falhava consumia o contexto (CON-02).
+  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', async (t) => {
     let clock = 1000
     t.mock.method(Date, 'now', () => clock)
     let failB = true
@@ -409,5 +409,23 @@ describe('send com contexto compartilhado', () => {
     failB = false
     await engine.send(conv.id, 1, 'Primeira para B, de novo', { share: true })
     assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+  })
+
+  test('modelo indisponível: a nova tentativa leva o contexto e, se der certo, ele conta como visto', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    respond('run', async (req, onEvent) => {
+      if (req.paneKey.endsWith(':0')) { onEvent({ t: 'text', delta: 'Resposta final de A' }); return { ok: true, text: 'Resposta final de A' } }
+      return req.model === 'gpt-livre' ? { ok: true, text: 'ok' } : { ok: false, text: '', error: 'model_not_found' }
+    })
+    const conv = makeConv({ title: 'Nova conversa' })
+    const { engine, state } = mountEngine(makeState({ conversations: [conv], learnedModels: { codex: [{ id: 'gpt-livre', label: 'GPT livre' }] } }))
+    await engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    clock = 2000
+    const r = await engine.send(conv.id, 1, 'Pergunta para B', { share: true })
+    assert.equal(r.ok, true)
+    assert.equal(callsTo('run').length, 3)
+    assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+    assert.equal(state().conversations[0].panes[1].peerSeenAt, 2000)
   })
 })

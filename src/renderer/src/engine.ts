@@ -141,10 +141,12 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const runId = uid()
     runIds.current[k] = runId
     const sk = sessionKey(conv, pane)
+    const sentAt = Date.now()
     const shared = [pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx)].filter(Boolean).join('\n\n')
     const full = shared ? `${shared}\n\nMensagem do usuário para você:\n${prompt}` : prompt
+    // O contexto compartilhado só conta como visto quando o envio dá certo: se falhar, o próximo envio o leva de novo.
+    const markSeen = () => { if (o.share) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: sentAt, memSeenAt: sentAt }))) }
     if (pane.handoff) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined })))
-    if (o.share) { const now = Date.now(); update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: now, memSeenAt: now }))) }
     if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }] })
     const replyId = uid()
     appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
@@ -211,13 +213,17 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     // O evento 'done' pode chegar depois da resposta do IPC; garantimos o fim da mensagem aqui.
     queue.push({ t: 'done', ok: res.ok, stopped: !!res.stopped })
     cancelAnimationFrame(frame); flush()
+    if (res.ok) markSeen()
     if (runIds.current[k] === runId) delete runIds.current[k]
     // O modelo do config do CLI pode não existir na conta (ex.: Codex com ChatGPT): troca uma vez por um modelo liberado.
     const alt = stateRef.current?.learnedModels[agent.id]?.[0]
     if (!res.ok && !res.stopped && !pane.model && !o.modelOverride && alt && /model_not_found|model is not supported|not in .*catalog|unknown model/i.test(res.error ?? '')) {
       update((st) => mapPane(st, convId, idx, (p) => ({ ...p, model: alt.id, messages: p.messages.filter((m) => m.id !== replyId) })))
       appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [{ k: 'text', text: t('Modelo do CLI indisponível na conta. Usando {model}.', { model: alt.label }) }], status: 'done' })
-      return sendRef.current(convId, idx, full, { ...o, share: false, silentUser: true, modelOverride: alt.id })
+      // A nova tentativa já leva o contexto em `full`; se ela der certo, ele conta como visto.
+      const retry = await sendRef.current(convId, idx, full, { ...o, share: false, silentUser: true, modelOverride: alt.id })
+      if (retry.ok) markSeen()
+      return retry
     }
     setRt(k, { status: res.ok ? 'done' : res.stopped ? 'idle' : 'error', runId: undefined })
     // Primeira resposta: troca o título provisório por um resumo curto (se o usuário não renomeou antes).
