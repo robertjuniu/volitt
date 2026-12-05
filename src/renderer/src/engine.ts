@@ -91,6 +91,30 @@ export function sideText(s: AppState, c: Conversation, idx: 0 | 1) {
     .map((m) => (m.from === 'user' ? `Usuário: ${textOf(m)}` : `${name}: ${textOf(m)}`))
   return { name, all: lines.join('\n\n'), recent: lines.slice(-3).map((l) => (l.length > 2500 ? l.slice(0, 2500) + '…' : l)).join('\n\n') }
 }
+/** Apresentação do Volitt, enviada uma vez por sessão (e de novo após troca de agente ou de pasta). Fica fora da tela. */
+export function introText(s: AppState, c: Conversation, idx: 0 | 1) {
+  const name = (i: number) => s.agents.find((a) => a.id === c.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
+  const me = name(idx), other = name(1 - idx), side = 'AB'[idx]
+  const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
+  const branch = c.panes[idx].branch, otherBranch = c.panes[1 - idx].branch
+  if (getLang() === 'en') return [
+    `Context: you are running inside Volitt, a desktop app that shows two AI coding agents side by side. You are ${me} (side ${side}); the other side is ${other}.`,
+    'The user can talk to you, to the other agent, or to both as a Team. In Team mode Volitt runs the loop itself: one agent coordinates and reviews, the other implements, the project test command runs, and the coordinator approves or asks for fixes. You do not need to set that up.',
+    `When the user talks to ${other}, Volitt forwards that conversation to you as context before your next message, and the same happens the other way. You cannot message ${other} directly; the user (or Team mode) carries information between you.`,
+    prof && `Project: ${prof.name}${prof.instructions ? ` — instructions: ${prof.instructions}` : ''}.`,
+    branch ? `You work on your own git worktree and branch (${branch}), separate from ${other}.` : otherBranch ? `${other} works on its own branch (${otherBranch}); you work in the main folder.` : `You and ${other} share the same folder: avoid editing the same files at the same time.`,
+    'Do not mention this note unless asked.'
+  ].filter(Boolean).join('\n')
+  return [
+    `Contexto: você está rodando dentro do Volitt, um app de desktop que mostra dois agentes de IA de programação lado a lado. Você é ${me} (lado ${side}); do outro lado está ${other}.`,
+    'O usuário pode falar com você, com o outro agente ou com os dois como Equipe. No modo Equipe o próprio Volitt conduz o ciclo: um agente coordena e revisa, o outro implementa, o comando de teste do projeto roda e a coordenadora aprova ou pede correções. Você não precisa montar isso.',
+    `Quando o usuário fala com ${other}, o Volitt te repassa essa conversa como contexto antes da sua próxima mensagem, e o mesmo vale no sentido contrário. Você não manda mensagens direto para ${other}; quem leva informação entre vocês é o usuário (ou o modo Equipe).`,
+    prof && `Projeto: ${prof.name}${prof.instructions ? ` — instruções: ${prof.instructions}` : ''}.`,
+    branch ? `Você trabalha num git worktree e branch próprios (${branch}), separados de ${other}.` : otherBranch ? `${other} trabalha numa branch própria (${otherBranch}); você trabalha na pasta principal.` : `Você e ${other} usam a mesma pasta: evitem editar os mesmos arquivos ao mesmo tempo.`,
+    'Não mencione esta nota a menos que perguntem.'
+  ].filter(Boolean).join('\n')
+}
+
 const handoffText = (h: NonNullable<Pane['handoff']>) =>
   [h.intro ?? `Você assumiu este lado da conversa no lugar de ${h.from}.`, h.summary && `Resumo do que já foi feito aqui:\n${h.summary}`, h.recent && `Últimas mensagens antes da troca:\n${h.recent}`].filter(Boolean).join('\n\n')
 
@@ -141,10 +165,13 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const runId = uid()
     runIds.current[k] = runId
     const sk = sessionKey(conv, pane)
-    const shared = [pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx)].filter(Boolean).join('\n\n')
-    const full = shared ? `${shared}\n\nMensagem do usuário para você:\n${prompt}` : prompt
-    if (pane.handoff) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined })))
-    if (o.share) { const now = Date.now(); update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: now, memSeenAt: now }))) }
+    // Comandos com barra (/compact, /clear…) vão puros: texto antes deles quebraria o comando.
+    const slash = prompt.trimStart().startsWith('/')
+    const intro = !slash && !pane.introduced && introText(s, conv, idx)
+    const shared = slash ? '' : [intro, pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx)].filter(Boolean).join('\n\n')
+    const full = shared ? `${shared}\n\n${o.from === 'peer' ? 'Mensagem para você:' : 'Mensagem do usuário para você:'}\n${prompt}` : prompt
+    if (!slash && (pane.handoff || intro)) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined, introduced: true })))
+    if (o.share && !slash) { const now = Date.now(); update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: now, memSeenAt: now }))) }
     if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }] })
     const replyId = uid()
     appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })

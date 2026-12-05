@@ -228,7 +228,7 @@ export default function App() {
     if (!conv) return
     const side = sideText(state!, conv, idx)
     const handoff = side.all ? { from: side.name, recent: side.recent, intro } : undefined
-    update((s) => mapPane(s, conv.id, idx, (p) => ({ ...p, ...patch, sessionId: undefined, sessionKey: undefined, handoff, ctx: undefined })))
+    update((s) => mapPane(s, conv.id, idx, (p) => ({ ...p, ...patch, sessionId: undefined, sessionKey: undefined, handoff, ctx: undefined, introduced: false })))
     engine.appMsg(conv.id, idx, [{ k: 'text', text: note(!!handoff, side.name) }])
     if (handoff) api.makeSummary(side.all.slice(-6000)).then((summary) => {
       if (summary) update((s) => mapPane(s, conv.id, idx, (p) => (p.handoff ? { ...p, handoff: { ...p.handoff, summary } } : p)))

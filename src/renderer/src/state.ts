@@ -32,6 +32,8 @@ export interface Pane extends PaneCfg {
   peerSeenAt?: number; memSeenAt?: number
   /** Troca de agente: o que o anterior fez neste lado, entregue na próxima mensagem ao novo. */
   handoff?: { from: string; summary?: string; recent: string; intro?: string }
+  /** Este lado já recebeu a apresentação do Volitt nesta sessão. */
+  introduced?: boolean
   /** Pasta própria deste lado (git worktree) e a branch dela; sem isso, usa a pasta da conversa. */
   cwd?: string; branch?: string
   /** Ocupação da janela de contexto na última resposta (tokens). */
