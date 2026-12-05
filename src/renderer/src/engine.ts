@@ -439,7 +439,9 @@ const shellArg = (path: string, posix: boolean) =>
 export async function gitDiff(s: AppState, convId: string): Promise<string> {
   const conv = s.conversations.find((c) => c.id === convId)!
   const connection = s.connections.find((c) => c.id === conv.connectionId)!
-  const sh = (command: string) => api.shell(connection, conv.path, command, 20)
+  // A implementadora trabalha na pasta própria dela (worktree), quando tem uma: é lá que estão as mudanças.
+  const cwd = conv.panes[1 - conv.coordinator].cwd ?? conv.path
+  const sh = (command: string) => api.shell(connection, cwd, command, 20)
   const stat = await sh('git --no-pager diff --stat')
   if (stat.code !== 0) return ''
   // Arquivos novos não aparecem no git diff. O conteúdo deles vem do diff --no-index, sem git add: o índice do usuário fica como está.

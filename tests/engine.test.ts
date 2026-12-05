@@ -244,11 +244,18 @@ describe('gitDiff', () => {
     assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
   })
 
-  test('usa a pasta do painel implementador quando ele tem pasta própria', { todo: 'EQP-02' }, async () => {
+  test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
     respond('shell', async () => result(''))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 0, panes: [makePane('claude'), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex'])
+    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex', 'C:/projeto-wt/codex'])
+  })
+
+  test('com a coordenação no lado B, a pasta própria do lado A é a do diff', async () => {
+    respond('shell', async () => result(''))
+    const conv = makeConv({ path: 'C:/projeto', coordinator: 1, panes: [makePane('claude', [], { cwd: 'C:/projeto-wt/claude' }), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
+    await gitDiff(makeState({ conversations: [conv] }), conv.id)
+    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/claude', 'C:/projeto-wt/claude'])
   })
 })
 
