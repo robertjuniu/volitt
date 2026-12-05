@@ -51,9 +51,27 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
   const projects = state.profiles
   const inProject = (c: Conversation) => !!c.profileId && projects.some((x) => x.id === c.profileId)
   const loose = list.filter((c) => !inProject(c))
+  // Arrastar uma conversa para um projeto (ou para fora dele, soltando na lista).
+  const DRAG = 'application/x-volitt-conv'
+  const [dropOn, setDropOn] = useState<string | null>(null)
+  const dragOver = (target: string) => (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes(DRAG)) return
+    e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'
+    if (dropOn !== target) setDropOn(target)
+  }
+  const drop = (profileId: string | undefined) => (e: React.DragEvent) => {
+    const id = e.dataTransfer.getData(DRAG)
+    setDropOn(null)
+    if (!id) return
+    e.preventDefault(); e.stopPropagation()
+    if (state.conversations.find((c) => c.id === id)?.profileId === profileId) return
+    p.onMove(id, profileId)
+    if (profileId) setOpenP((o) => ({ ...o, [profileId]: true }))
+  }
 
   const item = (c: Conversation) => (
     <div key={c.id} className={`conv-item ${state.activeId === c.id ? 'active' : ''}`} role="button" tabIndex={0}
+      draggable={editing !== c.id} onDragStart={(e) => { e.dataTransfer.setData(DRAG, c.id); e.dataTransfer.effectAllowed = 'move' }} onDragEnd={() => setDropOn(null)}
       aria-current={state.activeId === c.id} onClick={() => p.onSelect(c.id)} onKeyDown={(e) => { if (e.key === 'Enter') p.onSelect(c.id); if (e.key === 'F2') setEditing(c.id) }}
       onDoubleClick={() => setEditing(c.id)} title={c.path} onContextMenu={(e) => { e.preventDefault(); setMenu({ id: c.id, x: e.clientX, y: e.clientY }) }}>
       {p.running.has(c.id) ? <span className="run-dot" title={t('Em execução')} /> : c.pinned && <Pin size={12} className="pin" />}
@@ -93,7 +111,8 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
         </div>
       </div>
 
-      <nav className="conv-list" aria-label={t('Histórico')}>
+      <nav className={`conv-list ${dropOn === '' ? 'drop-out' : ''}`} aria-label={t('Histórico')} onDragOver={dragOver('')} onDrop={drop(undefined)}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropOn(null) }}>
         {flat ? (
           list.length ? list.map(item) : <div className="empty-side">{t('Nada encontrado.')}</div>
         ) : (
@@ -102,7 +121,7 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
               const convs = list.filter((c) => c.profileId === pr.id)
               const isOpen = openP[pr.id] ?? active?.profileId === pr.id
               return (
-                <div key={pr.id} className={`proj ${isOpen ? 'open' : ''}`}>
+                <div key={pr.id} className={`proj ${isOpen ? 'open' : ''} ${dropOn === pr.id ? 'drop-target' : ''}`} onDragOver={dragOver(pr.id)} onDrop={drop(pr.id)}>
                   <div className="conv-item proj-row" role="button" tabIndex={0} aria-expanded={isOpen} title={pr.path}
                     onContextMenu={(e) => { e.preventDefault(); setMenu({ id: pr.id, proj: true, x: e.clientX, y: e.clientY }) }}
                     onClick={() => setOpenP((o) => ({ ...o, [pr.id]: !isOpen }))} onKeyDown={(e) => { if (e.key === 'Enter') setOpenP((o) => ({ ...o, [pr.id]: !isOpen })) }}>
