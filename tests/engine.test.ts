@@ -214,10 +214,13 @@ describe('gitDiff', () => {
   const result = (stdout: string, code = 0): CmdResult => ({ code, stdout, stderr: '', timedOut: false, durationMs: 1 })
   const state = () => makeState({ conversations: [makeConv({ path: 'C:/projeto' })] })
 
-  test('stat vazio dá texto vazio e não pede o diff completo', async () => {
+  const LS_NEW = 'git -c core.quotePath=false ls-files --others --exclude-standard'
+
+  test('stat vazio e nada fora do git dá texto vazio e não pede o diff completo', async () => {
     respond('shell', async () => result('  \n'))
     assert.equal(await gitDiff(state(), 'c1'), '')
-    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]), [['local', 'C:/projeto', 'git --no-pager diff --stat', 20]])
+    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]),
+      [['local', 'C:/projeto', 'git --no-pager diff --stat', 20], ['local', 'C:/projeto', LS_NEW, 20]])
   })
 
   test('git com erro dá texto vazio', async () => {
@@ -226,9 +229,19 @@ describe('gitDiff', () => {
   })
 
   test('junta o stat e o diff, cortando o diff em 6000 caracteres', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : 'd'.repeat(7000)))
+    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : command === LS_NEW ? '' : 'd'.repeat(7000)))
     assert.equal(await gitDiff(state(), 'c1'), `soma.ts | 2 +-\n 1 file changed\n\n${'d'.repeat(6000)}`)
-    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', 'git --no-pager diff'])
+    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', LS_NEW, 'git --no-pager diff'])
+  })
+
+  test('arquivo novo no SSH: nome com aspas simples vai escapado para o sh e nada passa por git add', async () => {
+    const ssh = { id: 'vps', name: 'VPS', kind: 'ssh' as const }
+    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? "it's.ts\n" : command.includes('--no-index') ? '+novo\n' : ''))
+    const s = makeState({ connections: [ssh], conversations: [makeConv({ connectionId: 'vps', path: '/srv/app' })] })
+    assert.equal(await gitDiff(s, 'c1'), "Arquivos novos, fora do git:\n it's.ts\n\n+novo\n")
+    const commands = callsTo('shell').map((a) => a[2])
+    assert.deepEqual(commands, ['git --no-pager diff --stat', LS_NEW, "git --no-pager diff --no-index -- /dev/null 'it'\\''s.ts'"])
+    assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
   })
 
   test('usa a pasta do painel implementador quando ele tem pasta própria', { todo: 'EQP-02' }, async () => {
@@ -254,7 +267,7 @@ describe('gitDiff com git de verdade', () => {
       const r = spawnSync(command, { cwd, shell: true, encoding: 'utf8' })
       return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, durationMs: 0 }
     })
-    return { dir, state: makeState({ conversations: [makeConv({ path: dir })] }) }
+    return { dir, git, state: makeState({ conversations: [makeConv({ path: dir })] }) }
   }
 
   test('arquivo rastreado alterado aparece no stat e no diff', async (t) => {
@@ -265,10 +278,16 @@ describe('gitDiff com git de verdade', () => {
     assert.match(out, /^\+export const soma = \(a: number, b: number\) => a \+ b$/m)
   })
 
-  test('arquivo novo, ainda fora do git, entra no diff', { todo: 'EQP-03' }, async (t) => {
-    const { dir, state } = repo(t)
+  test('arquivo novo, ainda fora do git, entra no diff sem mexer no índice', async (t) => {
+    const { dir, git, state } = repo(t)
     writeFileSync(join(dir, 'novo.ts'), 'export const novo = 1\n')
-    assert.match(await gitDiff(state, 'c1'), /novo\.ts/)
+    writeFileSync(join(dir, '.gitignore'), '*.log\n')
+    writeFileSync(join(dir, 'ignorado.log'), 'não entra\n')
+    const out = await gitDiff(state, 'c1')
+    assert.match(out, /novo\.ts/)
+    assert.match(out, /^\+export const novo = 1$/m)
+    assert.doesNotMatch(out, /ignorado|não entra/)
+    assert.equal(git('status', '--porcelain').toString(), '?? .gitignore\n?? novo.ts\n')
   })
 })
 

@@ -432,11 +432,28 @@ export function formatReport(r: any) {
     .filter(Boolean).join('\n\n') || t('Sem detalhes no relatório.')
 }
 
+/** Caminho como argumento de comando: aspas simples no sh (SSH e Unix); no cmd do Windows, aspas duplas, recusando % e ". */
+const shellArg = (path: string, posix: boolean) =>
+  posix ? `'${path.replace(/'/g, `'\\''`)}'` : /["%]/.test(path) ? undefined : `"${path}"`
+
 export async function gitDiff(s: AppState, convId: string): Promise<string> {
   const conv = s.conversations.find((c) => c.id === convId)!
   const connection = s.connections.find((c) => c.id === conv.connectionId)!
-  const stat = await api.shell(connection, conv.path, 'git --no-pager diff --stat', 20)
-  if (stat.code !== 0 || !stat.stdout.trim()) return ''
-  const full = await api.shell(connection, conv.path, 'git --no-pager diff', 20)
-  return `${stat.stdout.trim()}\n\n${full.stdout.slice(0, 6000)}`
+  const sh = (command: string) => api.shell(connection, conv.path, command, 20)
+  const stat = await sh('git --no-pager diff --stat')
+  if (stat.code !== 0) return ''
+  // Arquivos novos não aparecem no git diff. O conteúdo deles vem do diff --no-index, sem git add: o índice do usuário fica como está.
+  const others = await sh('git -c core.quotePath=false ls-files --others --exclude-standard')
+  const news = others.code === 0 ? others.stdout.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim()) : []
+  if (!stat.stdout.trim() && !news.length) return ''
+  let diff = stat.stdout.trim() ? (await sh('git --no-pager diff')).stdout : ''
+  const posix = connection.kind === 'ssh' || api.platform !== 'win32'
+  for (const f of news.slice(0, 10)) {
+    if (diff.length >= 6000) break
+    // Nome entre aspas na saída do git tem caractere de controle, aspas ou barra invertida: fica só na lista.
+    const arg = f.startsWith('"') ? undefined : shellArg(f, posix)
+    if (arg) diff += (diff && !diff.endsWith('\n') ? '\n' : '') + (await sh(`git --no-pager diff --no-index -- /dev/null ${arg}`)).stdout
+  }
+  const listed = news.length ? `Arquivos novos, fora do git:\n${news.slice(0, 50).map((f) => ` ${f}`).join('\n')}${news.length > 50 ? `\n (… e mais ${news.length - 50})` : ''}` : ''
+  return `${[stat.stdout.trim(), listed].filter(Boolean).join('\n')}\n\n${diff.slice(0, 6000)}`
 }
