@@ -1,5 +1,5 @@
 // Execução de processos: local (Windows/Unix) ou remota via SSH.
-import { spawn, execFile } from 'node:child_process'
+import { spawn, execFile, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -65,13 +65,27 @@ export async function resolveLocal(cmd: string): Promise<string | null> {
   return localCandidates(cmd).find((p) => { try { return statSync(p).isFile() } catch { return false } }) ?? null
 }
 
-const winQuote = (a: string) => (/^[\w.:\\/=-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
+/**
+ * Linha do cmd.exe para um .cmd/.bat: `""arquivo" "arg" …"`. Cada argumento vai entre aspas, para & | < > ^ não virarem comando.
+ * " é dobrado (o cmd continua dentro das aspas e o programa final lê uma aspa literal); \ antes de aspas também é dobrado;
+ * % vira %%cd:~,% (o pedaço %cd:~,% expande para vazio), para o cmd não trocar %VAR% pelo valor. Quebra de linha cortaria o comando.
+ */
+function cmdLine(path: string, args: string[]): string {
+  const q = (a: string) => {
+    if (/[\r\n\0]/.test(a)) throw new Error(t('Argumento inválido.'))
+    return `"${a.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, '$1$1').replace(/%/g, '%%cd:~,%')}"`
+  }
+  return `""${path}"${args.map((a) => ' ' + q(a)).join('')}"`
+}
+
+/** spawn sem shell. No Windows, .cmd/.bat (os CLIs do npm) só rodam pelo cmd.exe, então vão com a linha montada em cmdLine. */
+function spawnFile(path: string, args: string[], opts: SpawnOptionsWithoutStdio): ChildProcessWithoutNullStreams {
+  if (!isWin || !/\.(cmd|bat)$/i.test(path)) return spawn(path, args, opts)
+  return spawn('cmd.exe', ['/d', '/e:on', '/v:off', '/s', '/c', cmdLine(path, args)], { ...opts, windowsVerbatimArguments: true })
+}
 
 function spawnLocal(path: string, args: string[], cwd: string): Proc {
-  const shell = isWin && /\.(cmd|bat)$/i.test(path)
-  const child = shell
-    ? spawn(`"${path}"`, args.map(winQuote), { cwd, shell: true, windowsHide: true })
-    : spawn(path, args, { cwd, windowsHide: true })
+  const child = spawnFile(path, args, { cwd, windowsHide: true })
   const lines: ((l: string) => void)[] = [], errs: ((t: string) => void)[] = []
   const sp = lineSplitter((l) => lines.forEach((f) => f(l)))
   child.stdout.setEncoding('utf8').on('data', (d) => sp.push(d))
@@ -290,7 +304,8 @@ export async function runCli(c: Connection, a: AgentDef, args: string[], timeout
   const path = await resolveLocal(a.command)
   if (!path) return { code: 127, stdout: '', stderr: t('"{cmd}" não foi encontrado.', { cmd: a.command }), timedOut: false, durationMs: 0 }
   return new Promise((res) => {
-    const child = spawn(path, args, { cwd: homedir(), windowsHide: true, shell: /\.(cmd|bat)$/i.test(path) })
+    let child: ChildProcessWithoutNullStreams
+    try { child = spawnFile(path, args, { cwd: homedir(), windowsHide: true }) } catch (e: any) { return res({ code: -1, stdout: '', stderr: String(e?.message ?? e), timedOut: false, durationMs: Date.now() - t0 }) }
     let out = '', err = '', timedOut = false
     const timer = setTimeout(() => { timedOut = true; child.kill() }, timeoutMs)
     child.stdout.setEncoding('utf8').on('data', (d) => { out += d })
@@ -315,7 +330,8 @@ const SUMMARY_PROMPT = () => getLang() === 'en'
 /** Roda um CLI uma vez e devolve o stdout (ou null em falha/tempo esgotado). */
 function runOnce(path: string, args: string[], stdin: string | null, timeoutMs = 60000): Promise<string | null> {
   return new Promise((res) => {
-    const child = spawn(path, args, { cwd: tmpdir(), windowsHide: true, shell: /\.(cmd|bat)$/i.test(path) })
+    let child: ChildProcessWithoutNullStreams
+    try { child = spawnFile(path, args, { cwd: tmpdir(), windowsHide: true }) } catch { return res(null) }
     let out = ""
     const timer = setTimeout(() => { child.kill(); res(null) }, timeoutMs)
     child.stdout.setEncoding("utf8").on("data", (d) => { out += d })
