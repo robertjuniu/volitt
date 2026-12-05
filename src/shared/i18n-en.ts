@@ -274,6 +274,9 @@ export const EN: Record<string, string> = {
   'Tarefa em equipe': 'Team task',
   '{cmd}: código {code}': '{cmd}: code {code}',
   'Sem detalhes no relatório.': 'No details in the report.',
+  'Pausado: limite de {n} rodada(s) atingido sem aprovação. Revise os chats e envie novas instruções.': 'Paused: reached the limit of {n} round(s) without approval. Review the chats and send new instructions.',
+  'na fila': 'queued',
+  'Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já': 'Queue it (Enter) · Ctrl+Enter interrupts and sends now',
 
   // ---------- Projeto ----------
   'Editar projeto': 'Edit project',

@@ -344,3 +344,4 @@
   .ctx-btn.hot .ctx-bar > i { background: linear-gradient(90deg, var(--err) 0 4px, transparent 4px 5px) 0 0 / 5px 100%; }
 }
 :root[data-skin='legado'] .avatar.empty { color: var(--sel-ink); }
+:root[data-skin='legado'] .proj.drop-target > .proj-row { background: var(--sel); color: var(--sel-ink); box-shadow: none; outline: 1px dotted var(--sel-ink); outline-offset: -2px; }
