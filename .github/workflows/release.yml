@@ -64,6 +64,10 @@ jobs:
         with:
           draft: true
           generate_release_notes: true
+          body: |
+            Download `Volitt-Setup-*.exe` below and run it: installation is one click.
+
+            Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](https://github.com/robertjuniu/volitt/blob/main/CODE_SIGNING_POLICY.md).
           # Setup (signed when SignPath is set up) + the Squirrel package files used for updates.
           files: |
             ${{ env.SIGNING == 'true' && 'signed/*.exe' || 'dist/squirrel-windows/Volitt-Setup-*.exe' }}
