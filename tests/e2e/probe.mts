@@ -137,9 +137,13 @@ async function watch(file: string) {
       } else if (method === 'Log.entryAdded') {
         log({ kind: 'chromium', level: p.entry.level, text: p.entry.text, where: p.entry.url })
       } else if (method === 'Network.requestWillBeSent') {
+        // Só guarda o endereço enquanto a requisição está em andamento: o watch pode ficar horas conectado.
         urls.set(p.requestId, p.request.url)
-      } else if (method === 'Network.loadingFailed' && !p.canceled) {
-        log({ kind: 'network', level: 'error', text: p.errorText, where: urls.get(p.requestId) })
+      } else if (method === 'Network.loadingFinished') {
+        urls.delete(p.requestId)
+      } else if (method === 'Network.loadingFailed') {
+        if (!p.canceled) log({ kind: 'network', level: 'error', text: p.errorText, where: urls.get(p.requestId) })
+        urls.delete(p.requestId)
       } else if (method === 'Network.responseReceived' && p.response.status >= 400) {
         log({ kind: 'network', level: 'error', text: `HTTP ${p.response.status}`, where: p.response.url })
       } else if (method === 'Page.javascriptDialogOpening') {
