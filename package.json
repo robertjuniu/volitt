@@ -29,8 +29,8 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-strip-types tests/adapters.test.ts",
-    "dist": "electron-vite build && electron-builder --win nsis"
+    "test": "node --experimental-strip-types tests/adapters.test.ts && node --experimental-strip-types tests/i18n.test.ts",
+    "dist": "electron-vite build && electron-builder --win squirrel"
   },
   "devDependencies": {
     "@fontsource-variable/funnel-display": "^5.3.0",
@@ -44,6 +44,7 @@
     "dompurify": "^3.5.1",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
+    "electron-builder-squirrel-windows": "^26.18.0",
     "electron-vite": "^6.0.0",
     "lucide-react": "^1.87.0",
     "marked": "^18.4.0",
@@ -74,16 +75,22 @@
     "npmRebuild": false,
     "asar": true,
     "win": {
-      "target": "nsis",
-      "icon": "build/icon.png"
+      "target": [
+        {
+          "target": "squirrel",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
     },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Volitt"
+    "copyright": "Copyright © 2026 Robert Júnior",
+    "squirrelWindows": {
+      "name": "Volitt",
+      "loadingGif": "build/install.gif",
+      "iconUrl": "https://raw.githubusercontent.com/robertjuniu/volitt/main/build/icon.ico",
+      "artifactName": "Volitt-Setup-${version}.exe"
     }
   },
   "contributors": [

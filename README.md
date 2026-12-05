@@ -29,7 +29,7 @@ Claude Code, Codex, Antigravity and more, running on *your* subscriptions throug
 </div>
 
 > [!NOTE]
-> The interface is currently in **Brazilian Portuguese (pt-BR)**. The documentation, code structure and commits are in English. Contributions that add i18n are very welcome.
+> The interface speaks **English** and **Brazilian Portuguese**. It follows your Windows language and can be switched in *Settings → Appearance → Language*.
 
 ---
 
@@ -226,6 +226,13 @@ Volitt only shows what the CLI officially reports. When a value isn't available,
 
 ## 🚀 Getting started
 
+### Download
+
+Grab **`Volitt-Setup-<version>.exe`** from the [latest release](https://github.com/robertjuniu/volitt/releases/latest) and run it. Installation is one click: no wizard, no admin rights, and Volitt opens when it is done. Uninstall it from *Windows Settings → Apps*.
+
+> [!IMPORTANT]
+> Volitt is open source and its installer is built on GitHub Actions from this repository. Signing is being set up with [SignPath Foundation](https://signpath.org) (see the [code signing policy](CODE_SIGNING_POLICY.md)). Until releases are signed, Windows may show *"Windows protected your PC"*: click **More info → Run anyway**.
+
 ### Requirements
 
 - **Windows 10/11**: the app is developed and tested on Windows. Linux and macOS may need small adjustments.
@@ -253,7 +260,7 @@ npm run dev            # development mode with hot reload
 
 ```powershell
 npm run build          # production bundle in out/
-npm run dist           # Windows installer (NSIS) in dist/
+npm run dist           # one-click Windows installer in dist/squirrel-windows/
 npm test               # parser tests against real CLI output
 npm run typecheck
 ```
@@ -454,7 +461,7 @@ Issues and pull requests are welcome.
 3. Keep `npm run typecheck` and `npm test` green
 4. Open a PR describing what changed and how you tested it
 
-Good first contributions: an English UI (i18n), Linux/macOS testing, and adapters for new CLIs.
+Good first contributions: more UI languages (`src/shared/i18n-en.ts` shows the format), Linux/macOS testing, and adapters for new CLIs.
 
 ## 🙌 Credits
 
@@ -469,6 +476,10 @@ Good first contributions: an English UI (i18n), Linux/macOS testing, and adapter
 Built with [Electron](https://www.electronjs.org/), [electron-vite](https://electron-vite.org/), [React](https://react.dev/), [ssh2](https://github.com/mscdex/ssh2), [marked](https://marked.js.org/), [DOMPurify](https://github.com/cure53/DOMPurify), [Lucide](https://lucide.dev/) icons and the [Funnel](https://fontsource.org/fonts/funnel-sans) and [Geist Mono](https://vercel.com/font) typefaces. The Legacy theme's bevels follow the classic Windows palette, as documented by [98.css](https://jdan.github.io/98.css/).
 
 Claude, Codex, Gemini and Antigravity are trademarks of their respective owners. Volitt is an independent project and is not affiliated with or endorsed by them.
+
+## ✍️ Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Team roles and the privacy statement are in the [code signing policy](CODE_SIGNING_POLICY.md).
 
 ## 📄 License
 

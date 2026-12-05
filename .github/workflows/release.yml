@@ -1,0 +1,71 @@
+# Builds the Windows installer from source on every version tag (v*).
+# When the SignPath secrets exist, the installer is signed by SignPath Foundation before it is released.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      SIGNING: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Check
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build installer
+        run: npx electron-vite build && npx electron-builder --win squirrel --publish never
+
+      - name: Upload unsigned installer
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: volitt-installer
+          path: dist/squirrel-windows/Volitt-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath
+        if: env.SIGNING == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: volitt
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          # Each release is approved by hand on SignPath, so give it time.
+          wait-for-completion-timeout-in-seconds: 21600
+          output-artifact-directory: signed
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: true
+          generate_release_notes: true
+          # Setup (signed when SignPath is set up) + the Squirrel package files used for updates.
+          files: |
+            ${{ env.SIGNING == 'true' && 'signed/*.exe' || 'dist/squirrel-windows/Volitt-Setup-*.exe' }}
+            dist/squirrel-windows/*.nupkg
+            dist/squirrel-windows/RELEASES
