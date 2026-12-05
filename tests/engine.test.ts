@@ -387,4 +387,27 @@ describe('send com contexto compartilhado', () => {
     await engine.send(conv.id, 1, 'Segunda para B', { share: true })
     assert.match(lastPrompt(), /resposta final de A/)
   })
+
+  // Visto no app: o Codex falhou por cota e, no envio seguinte, B disse que não havia resposta do outro agente.
+  // Hoje o send marca peerSeenAt (e memSeenAt) antes de rodar, então um envio que falha consome o contexto.
+  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', { todo: 'CON-02' }, async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    let failB = true
+    respond('run', async (req, onEvent) => {
+      if (req.paneKey.endsWith(':0')) { onEvent({ t: 'text', delta: 'Resposta final de A' }); return { ok: true, text: 'Resposta final de A' } }
+      if (failB) return { ok: false, text: '', error: 'You’ve hit your usage limit.' }
+      return { ok: true, text: 'ok' }
+    })
+    const { conv, engine } = setup()
+    await engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    clock = 2000
+    const r = await engine.send(conv.id, 1, 'Primeira para B', { share: true })
+    assert.equal(r.ok, false)
+    assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+    clock = 3000
+    failB = false
+    await engine.send(conv.id, 1, 'Primeira para B, de novo', { share: true })
+    assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+  })
 })
