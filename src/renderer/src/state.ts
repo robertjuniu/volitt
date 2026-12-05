@@ -22,7 +22,10 @@ export interface Msg {
   peer?: string
   parts: Part[]
   ts: number
-  status?: 'streaming' | 'done' | 'error' | 'stopped'
+  /** queued = mensagem do usuário enviada enquanto o agente trabalhava; entra na próxima vez que ele receber algo. */
+  status?: 'streaming' | 'done' | 'error' | 'stopped' | 'queued'
+  /** Anexos de uma mensagem na fila (entregues junto com ela). */
+  files?: string[]
   error?: { message: string; kind?: string }
   meta?: { model?: string; input?: number; output?: number; costUSD?: number; durationMs?: number }
 }

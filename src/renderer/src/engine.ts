@@ -141,6 +141,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   const [runtime, setRuntime] = useState<Record<string, Runtime>>({})
   const [team, setTeam] = useState<Record<string, { phase: string; round: number }>>({})
   const cancelled = useRef(new Set<string>())
+  // Conversas com o ciclo da Equipe rodando: as mensagens na fila vão junto da próxima etapa, não num turno à parte.
+  const teamActive = useRef(new Set<string>())
   const runIds = useRef<Record<string, string>>({})
 
   const setRt = useCallback((k: string, r: Partial<Runtime> | null) =>
@@ -157,6 +159,11 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const agent = s.agents.find((a) => a.id === pane.agentId)
     const connection = s.connections.find((c) => c.id === conv.connectionId)
     const k = paneKey(convId, idx)
+    // Agente ocupado: a mensagem do usuário entra na fila e é entregue quando ele terminar o passo atual.
+    if (runIds.current[k] && (o.from ?? 'user') === 'user') {
+      appendMsg(convId, idx, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], status: 'queued', files: o.attachments })
+      return { ok: true, text: '' }
+    }
     if (!agent || !connection) {
       const error = !agent ? t('Agente não configurado.') : t('Conexão removida: escolha outra nas configurações.')
       appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [], status: 'error', error: { message: error } })
@@ -168,7 +175,15 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     // Comandos com barra (/compact, /clear…) vão puros: texto antes deles quebraria o comando.
     const slash = prompt.trimStart().startsWith('/')
     const intro = !slash && !pane.introduced && introText(s, conv, idx)
-    const shared = slash ? '' : [intro, pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx)].filter(Boolean).join('\n\n')
+    // Mensagens que o usuário mandou enquanto este lado trabalhava (por ex. no meio do ciclo da Equipe).
+    const waiting = slash ? [] : pane.messages.filter((m) => m.status === 'queued')
+    const notes = waiting.length ? `${getLang() === 'en' ? 'Messages the user sent while you were working:' : 'Mensagens que o usuário mandou enquanto você trabalhava:'}\n${waiting.map((m) => `- ${textOf(m)}`).join('\n')}` : ''
+    if (waiting.length) {
+      const ids = new Set(waiting.map((m) => m.id))
+      update((st) => mapPane(st, convId, idx, (p) => ({ ...p, messages: p.messages.map((m) => (ids.has(m.id) ? { ...m, status: 'done' } : m)) })))
+      o = { ...o, attachments: [...(o.attachments ?? []), ...waiting.flatMap((m) => m.files ?? [])] }
+    }
+    const shared = slash ? '' : [intro, pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx), notes].filter(Boolean).join('\n\n')
     const full = shared ? `${shared}\n\n${o.from === 'peer' ? 'Mensagem para você:' : 'Mensagem do usuário para você:'}\n${prompt}` : prompt
     if (!slash && (pane.handoff || intro)) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined, introduced: true })))
     if (o.share && !slash) { const now = Date.now(); update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: now, memSeenAt: now }))) }
@@ -256,6 +271,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     if (res.ok && agent.kind === 'codex' && connection.kind === 'local' && sid) api.codexContext(sid).then((r) => {
       if (r) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, ctx: { used: r.context, window: r.contextWindow } })))
     })
+    if (!teamActive.current.has(convId)) flushQueued(convId, idx)
     if (res.ok && cv?.autoTitle) {
       const provisional = cv.title
       update((st) => mapConv(st, convId, (c) => ({ ...c, autoTitle: false })))
@@ -267,6 +283,19 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   }, [stateRef, update, appendMsg, setRt])
   const sendRef = useRef(send)
   sendRef.current = send
+
+  /** Entrega, como um turno novo, as mensagens que ficaram na fila enquanto o agente trabalhava. */
+  const flushQueued = (convId: string, idx: 0 | 1) => {
+    const pane = stateRef.current?.conversations.find((c) => c.id === convId)?.panes[idx]
+    const waiting = pane?.messages.filter((m) => m.status === 'queued') ?? []
+    if (!waiting.length || runIds.current[paneKey(convId, idx)]) return
+    const ids = new Set(waiting.map((m) => m.id))
+    update((st) => mapPane(st, convId, idx, (p) => ({ ...p, messages: p.messages.map((m) => (ids.has(m.id) ? { ...m, status: 'done' } : m)) })))
+    // Já estão na tela: vão sem repetir a mensagem do usuário.
+    setTimeout(() => sendRef.current(convId, idx, waiting.map(textOf).join('\n\n'), { share: true, silentUser: true, attachments: waiting.flatMap((m) => m.files ?? []) }), 0)
+  }
+  /** Lado que está trabalhando agora (para onde vai uma mensagem mandada à Equipe em andamento). */
+  const busySide = (convId: string): 0 | 1 | undefined => ([0, 1] as const).find((i) => runIds.current[paneKey(convId, i)])
 
   /** Cota informada por comando (Antigravity): relida depois de cada resposta. */
   const refreshUsage = (c: Connection, a: AgentDef) => api.fetchUsage(c, a).then((windows) => {
@@ -315,7 +344,14 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   }, [stateRef, setRt, appMsg])
 
   /** Fluxo em Equipe: coordenar → implementar → testar → revisar, com novas tentativas. */
-  const runTeam = useCallback(async (convId: string, goal: string, attachments?: string[]) => {
+  const runTeam = async (convId: string, goal: string, attachments?: string[]) => {
+    teamActive.current.add(convId)
+    try { await runTeamLoop(convId, goal, attachments) } finally {
+      teamActive.current.delete(convId)
+      for (const i of [0, 1] as const) flushQueued(convId, i)
+    }
+  }
+  const runTeamLoop = async (convId: string, goal: string, attachments?: string[]) => {
     cancelled.current.delete(convId)
     const s0 = stateRef.current!
     const conv0 = s0.conversations.find((c) => c.id === convId)!
@@ -369,7 +405,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
       if (profile?.testCommand) {
         phase('Testando', round)
         check = await runCheck(convId, ii, profile)
-        if (aborted()) return halt('Execução em equipe cancelada.')
+        if (aborted()) return halt(t('Execução em equipe cancelada.'))
       }
       const diff = await gitDiff(stateRef.current!, convId)
 
@@ -408,10 +444,10 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
       corrections = [...(rv.correcoes ?? []), ...(check && check.code !== 0 ? [`O teste "${profile!.testCommand}" falhou (código ${check.code}). Saída final:\n${(check.stdout + check.stderr).slice(-1500)}`] : [])]
       if (!corrections.length) corrections = ['A revisão pediu ajustes sem listar itens: confira a resposta da coordenadora.']
     }
-    halt(`Pausado: limite de ${maxRounds} rodada(s) atingido sem aprovação. Revise os chats e envie novas instruções.`)
-  }, [stateRef, update, send, appMsg, runCheck])
+    halt(t('Pausado: limite de {n} rodada(s) atingido sem aprovação. Revise os chats e envie novas instruções.', { n: maxRounds }))
+  }
 
-  return { runtime, team, send, stop, answer, runTeam, runCheck, appMsg }
+  return { runtime, team, send, stop, answer, runTeam, runCheck, appMsg, busySide }
 }
 
 export function extractBlock(text: string, tag: string): any | null {

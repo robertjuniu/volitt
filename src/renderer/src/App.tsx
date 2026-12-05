@@ -255,10 +255,15 @@ export default function App() {
     restartSide(idx, { cwd: undefined, branch: undefined }, () => t('Lado {side} voltou à pasta principal. A branch {branch} continua no git.', { side: 'AB'[idx], branch: b }),
       t('Este lado voltou à pasta principal do projeto; antes trabalhava na branch {branch}.', { branch: b }))
   }
-  const send = (text: string, files: string[]) => {
+  /** now = interromper o que está rodando e mandar já (Ctrl+Enter); sem isso, com o agente ocupado, a mensagem entra na fila. */
+  const send = (text: string, files: string[], now = false) => {
     if (!conv) return
-    if (conv.target === 'team') engine.runTeam(conv.id, text, files)
-    else engine.send(conv.id, conv.target, text, { attachments: files, share: true })
+    if (conv.target === 'team') {
+      // Equipe em andamento: a mensagem vai para quem está trabalhando (fila); parada, começa um ciclo novo.
+      if (teamRun) engine.send(conv.id, engine.busySide(conv.id) ?? conv.coordinator, text, { attachments: files, share: true })
+      else engine.runTeam(conv.id, text, files)
+    } else engine.send(conv.id, conv.target, text, { attachments: files, share: true })
+    if (now && busy) engine.stop(conv.id)
   }
   const toggleTheme = () => update((s) => ({ ...s, settings: { ...s.settings, theme: resolved === 'dark' ? 'light' : 'dark' } }))
   const toggleSidebar = () => update((s) => ({ ...s, settings: { ...s.settings, sidebarOpen: !s.settings.sidebarOpen } }))

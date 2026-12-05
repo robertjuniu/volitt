@@ -153,7 +153,7 @@ const Message = memo(function Message({ m, side, agentName, showThinking, peerNa
   m: Msg; side: 0 | 1; agentName: string; showThinking: boolean; peerName: (f?: string) => string; onLogin: () => void
   onAnswer: (part: Extract<Part, { k: 'perm' }>, allow: boolean) => void
 }) {
-  if (m.from === 'user') return <div className="msg user">{m.parts.map((x, i) => x.k === 'text' && <Markdown key={i} text={x.text} />)}</div>
+  if (m.from === 'user') return <div className={`msg user ${m.status === 'queued' ? 'queued' : ''}`}>{m.parts.map((x, i) => x.k === 'text' && <Markdown key={i} text={x.text} />)}{m.status === 'queued' && <span className="queued-tag">{t('na fila')}</span>}</div>
   if (m.from === 'peer') {
     return (
       <div className="msg">
