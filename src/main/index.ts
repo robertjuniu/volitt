@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, safeStorage, screen, shell, Tray } from 'electron'
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, safeStorage, screen, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
@@ -145,6 +145,7 @@ app.whenReady().then(() => {
   }
   ipcMain.handle('store:save', (_e, data: unknown) => { save(data); refreshTray() })
   ipcMain.handle('tray:closeToTray', (_e, on: boolean) => { closeToTray = !!on })
+  initUpdates()
   // Iniciar com o Windows: abre escondido na bandeja.
   ipcMain.handle('app:autoStart', (_e, on: boolean) => {
     if (process.env.VOLITT_DATA_DIR) return // perfis de teste não mexem na inicialização do Windows
@@ -312,3 +313,41 @@ function friendlySsh(err: any): string {
 
 app.on('before-quit', () => { quitting = true; saveBounds(); stopAll() })
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
+
+// ---------- Atualizações ----------
+// O instalador é Squirrel: o autoUpdater do Electron lê o RELEASES da última release publicada no GitHub,
+// baixa o .nupkg em segundo plano e troca a versão ao reiniciar. Releases em rascunho não contam.
+export type UpdateStatus = { state: 'idle' | 'checking' | 'none' | 'downloading' | 'ready' | 'error' | 'unsupported'; version?: string; error?: string }
+const FEED = 'https://github.com/robertjuniu/volitt/releases/latest/download'
+let upd: UpdateStatus = { state: app.isPackaged && process.platform === 'win32' ? 'idle' : 'unsupported' }
+const setUpd = (s: UpdateStatus) => { upd = s; win?.webContents.send('update:status', upd) }
+const checkUpdates = () => {
+  if (upd.state === 'unsupported' || upd.state === 'checking' || upd.state === 'downloading' || upd.state === 'ready') return
+  try { autoUpdater.checkForUpdates() } catch (e: any) { setUpd({ state: 'error', error: String(e?.message ?? e) }) }
+}
+function initUpdates() {
+  ipcMain.handle('update:status', () => upd)
+  ipcMain.handle('app:version', () => app.getVersion())
+  ipcMain.handle('update:check', () => { checkUpdates(); return upd })
+  // Só reinicia com a confirmação da pessoa: pode haver agentes trabalhando.
+  ipcMain.handle('update:install', async () => {
+    if (upd.state !== 'ready' || !win) return
+    const r = await dialog.showMessageBox(win, {
+      type: 'question', buttons: [t('Atualizar agora'), t('Depois')], defaultId: 0, cancelId: 1, noLink: true,
+      title: 'Volitt', message: t('Atualizar o Volitt agora?'),
+      detail: t('O Volitt vai reiniciar na versão nova. O que os agentes estiverem fazendo agora será interrompido.')
+    })
+    if (r.response === 0) { quitting = true; autoUpdater.quitAndInstall() }
+  })
+  if (upd.state === 'unsupported') return
+  autoUpdater.setFeedURL({ url: FEED })
+  autoUpdater
+    .on('checking-for-update', () => setUpd({ state: 'checking' }))
+    .on('update-available', () => setUpd({ state: 'downloading' }))
+    .on('update-not-available', () => setUpd({ state: 'none' }))
+    .on('update-downloaded', (_e, _notes, name) => setUpd({ state: 'ready', version: name || undefined }))
+    .on('error', (e) => setUpd({ state: 'error', error: e.message }))
+  // Na primeira abertura depois de instalar o Update.exe ainda está ocupado: espera um pouco. Depois, a cada hora.
+  setTimeout(checkUpdates, 15000)
+  setInterval(checkUpdates, 3600 * 1000)
+}

@@ -8,6 +8,7 @@ import {
 import { Extensions } from './Extensions'
 import { ImportTab } from './Import'
 import { Avatar, Glyph, Select, fmtAgo } from './ui'
+import { useUpdate } from './update'
 
 export type SettingsTab = 'perfil' | 'aparencia' | 'conexoes' | 'agentes' | 'extensoes' | 'importar' | 'historico' | 'atalhos'
 
@@ -146,7 +147,35 @@ function Appearance(p: Props) {
           {t('Iniciar com o Windows')}
         </label>
       </div>
+      <Updates />
     </>
+  )
+}
+/** Procurar e instalar atualizações (só no app instalado). */
+function Updates() {
+  const u = useUpdate()
+  const [version, setVersion] = useState('')
+  useEffect(() => { api.appVersion().then(setVersion) }, [])
+  const busy = u.state === 'checking' || u.state === 'downloading'
+  const msg = {
+    idle: '', unsupported: t('Disponível só no app instalado.'), checking: t('Procurando…'),
+    none: t('Você está na versão mais recente.'), downloading: t('Baixando a atualização…'),
+    ready: u.version ? t('Versão {v} pronta para instalar.', { v: u.version }) : t('Atualização pronta para instalar.'),
+    error: t('Não deu para procurar: {error}', { error: u.error ?? '' })
+  }[u.state]
+  return (
+    <div className="section">
+      <h4>{t('Atualizações')}</h4>
+      <p className="desc">{t('Versão instalada: {v}', { v: version })}</p>
+      <div className="inline" style={{ marginTop: 8 }}>
+        {u.state === 'ready' || u.state === 'downloading'
+          ? <button className="btn primary" onClick={() => api.installUpdate()} disabled={u.state !== 'ready'}>
+              {u.state !== 'ready' ? <Loader2 size={14} className="spin" /> : <Download size={14} />}{t('Atualizar e reiniciar')}</button>
+          : <button className="btn" onClick={() => api.checkUpdates()} disabled={busy || u.state === 'unsupported'}>
+              {busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Procurar atualizações')}</button>}
+        {msg && <span style={{ fontSize: 12.5, color: u.state === 'error' ? 'var(--err)' : 'var(--muted)' }}>{msg}</span>}
+      </div>
+    </div>
   )
 }
 

@@ -1,9 +1,10 @@
-import { Archive, ArchiveRestore, FolderMinus, FolderPlus, Moon, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Sun, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, Loader2, Archive, ArchiveRestore, FolderMinus, FolderPlus, Moon, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, Sun, Trash2, X } from 'lucide-react'
 import { t } from '../../shared/i18n'
 import { forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { AppState, Conversation, Profile } from './state'
+import { api, type AppState, type Conversation, type Profile } from './state'
 import { Avatar, FolderIcon, Logo, Popover, fmtAgo } from './ui'
+import { useUpdate } from './update'
 
 interface Props {
   state: AppState
@@ -32,6 +33,7 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
   const [searching, setSearching] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const [archOpen, setArchOpen] = useState(false)
+  const update = useUpdate()
   const archBtn = useRef<HTMLButtonElement>(null)
   const [openP, setOpenP] = useState<Record<string, boolean>>({})
   const [menu, setMenu] = useState<{ id: string; proj?: boolean; x: number; y: number } | null>(null)
@@ -144,6 +146,12 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(p, s
       <div className="side-footer">
         <button className="nav-btn me-btn" onClick={p.onSettings} title={t('Ajustes (Ctrl+,)')}>{state.settings.userName || state.settings.userAvatar ? <><Avatar src={state.settings.userAvatar} name={state.settings.userName} size={22} /><span className="me-name">{state.settings.userName || t('Ajustes')}</span></> : <><Settings size={15} />{t('Ajustes')}</>}</button>
         <span className="grow" />
+        {(update.state === 'ready' || update.state === 'downloading') && (
+          <button className="icon-btn update-btn" onClick={() => api.installUpdate()} disabled={update.state !== 'ready'}
+            title={update.state !== 'ready' ? t('Baixando a atualização…') : update.version ? t('Atualizar para {v} (reinicia o Volitt)', { v: update.version }) : t('Atualizar (reinicia o Volitt)')}
+            aria-label={t('Atualizar (reinicia o Volitt)')}>
+            {update.state !== 'ready' ? <Loader2 size={16} className="spin" /> : <ArrowDownToLine size={16} />}</button>
+        )}
         <button ref={archBtn} className={`icon-btn ${archOpen ? 'on' : ''}`} onClick={() => setArchOpen(!archOpen)} title={t('Arquivadas')} aria-label={t('Arquivadas')} aria-expanded={archOpen}><Archive size={16} /></button>
         <Popover anchor={archBtn.current} open={archOpen} onClose={() => setArchOpen(false)} placement="top" className="arch-pop" width={300}>
           <ArchivedList convs={state.conversations.filter((c) => c.archived).sort((a, b) => b.updatedAt - a.updatedAt)}

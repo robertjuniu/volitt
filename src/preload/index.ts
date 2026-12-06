@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { UpdateStatus } from '../main/index'
 import type { AgentDef, AgentEvent, CmdResult, Connection, Detection, ImportMsg, ImportScan, ImportSource, RunRequest, RunResult, UsageWindow } from '../shared/types'
 
 const listeners = new Map<string, (ev: AgentEvent) => void>()
@@ -58,6 +59,15 @@ const api = {
   setZoom: (f: number) => ipcRenderer.invoke('zoom:set', f),
   setLang: (l: string) => ipcRenderer.invoke('lang:set', l),
   systemLang: (): Promise<'pt' | 'en'> => ipcRenderer.invoke('lang:system'),
+  appVersion: (): Promise<string> => ipcRenderer.invoke('app:version'),
+  updateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('update:status'),
+  checkUpdates: (): Promise<UpdateStatus> => ipcRenderer.invoke('update:check'),
+  installUpdate: (): Promise<void> => ipcRenderer.invoke('update:install'),
+  onUpdate: (cb: (s: UpdateStatus) => void) => {
+    const f = (_e: unknown, s: UpdateStatus) => cb(s)
+    ipcRenderer.on('update:status', f)
+    return () => { ipcRenderer.off('update:status', f) }
+  },
   platform: process.platform
 }
 
