@@ -134,6 +134,21 @@ export function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
   ].filter(Boolean).join('\n\n')
 }
 
+/**
+ * Até onde vai o que o shareContext deste mesmo estado entregou: o horário mais recente entre as falas já terminadas
+ * do outro lado e entre os resumos de outras conversas do projeto. Sai do estado, e não do relógio: o estado pode estar
+ * atrasado (no App ele só é atualizado na renderização) e o outro lado pode terminar no mesmo milissegundo. Uma resposta
+ * ainda em andamento nesse estado fica de fora e entra completa no envio seguinte.
+ */
+export function seenMarks(s: AppState, c: Conversation, idx: 0 | 1) {
+  const pane = c.panes[idx], other = c.panes[1 - idx]
+  const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
+  let peerSeenAt = pane.peerSeenAt ?? 0, memSeenAt = pane.memSeenAt ?? 0
+  for (const m of other.messages) if (m.status !== 'streaming') peerSeenAt = Math.max(peerSeenAt, m.doneAt ?? m.ts)
+  for (const m of prof?.memory ?? []) if (m.convId !== c.id) memSeenAt = Math.max(memSeenAt, m.updatedAt)
+  return { peerSeenAt, memSeenAt }
+}
+
 export interface SendOpts { modeOverride?: string; userText?: string; from?: Msg['from']; peer?: string; attachments?: string[]; silentUser?: boolean; modelOverride?: string
   /** Junta o que foi dito do outro lado e a memória do projeto (mensagens do usuário fora da Equipe). */
   share?: boolean }
@@ -184,12 +199,14 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
       update((st) => mapPane(st, convId, idx, (p) => ({ ...p, messages: p.messages.map((m) => (ids.has(m.id) ? { ...m, status: 'done' } : m)) })))
       o = { ...o, attachments: [...(o.attachments ?? []), ...waiting.flatMap((m) => m.files ?? [])] }
     }
-    const sentAt = Date.now()
     const shared = slash ? '' : [intro, pane.handoff && handoffText(pane.handoff), o.share && shareContext(s, conv, idx), notes].filter(Boolean).join('\n\n')
     const full = shared ? `${shared}\n\n${o.from === 'peer' ? 'Mensagem para você:' : 'Mensagem do usuário para você:'}\n${prompt}` : prompt
     if (!slash && (pane.handoff || intro)) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, handoff: undefined, introduced: true })))
     // O contexto compartilhado só conta como visto quando o envio dá certo: se falhar, o próximo envio o leva de novo.
-    const markSeen = () => { if (o.share && !slash) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, peerSeenAt: sentAt, memSeenAt: sentAt }))) }
+    // A marca sai do mesmo estado `s` que montou o prompt (veja seenMarks), nunca menor que a anterior.
+    const seen = seenMarks(s, conv, idx)
+    const markSeen = () => { if (o.share && !slash) update((st) => mapPane(st, convId, idx, (p) => ({ ...p,
+      peerSeenAt: Math.max(p.peerSeenAt ?? 0, seen.peerSeenAt), memSeenAt: Math.max(p.memSeenAt ?? 0, seen.memSeenAt) }))) }
     if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }] })
     const replyId = uid()
     appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
