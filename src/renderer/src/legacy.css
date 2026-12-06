@@ -293,6 +293,7 @@
   .act-dot { width: 6px; height: 6px; }
   .act-detail > span { color: var(--text-2); }
   .act-images img { border: 0; box-shadow: var(--bv-in); padding: 2px; }
+  .avatar-pick:hover { transform: none; filter: none; }
   .act-ghead { border-radius: 0; padding: 1px 3px; }
   .act-ghead:hover { background: transparent; }
   .act-group.open > .act-ghead .act-who { text-decoration: underline; }
