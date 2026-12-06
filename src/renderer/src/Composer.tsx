@@ -16,7 +16,7 @@ interface Props {
   connection?: Connection
   profile?: Profile
   busy: boolean
-  onSend: (text: string, attachments: string[]) => void
+  onSend: (text: string, attachments: string[], now?: boolean) => void
   onStop: () => void
   onTarget: (t: 0 | 1 | 'team') => void
   onPatch: (idx: 0 | 1, patch: Partial<PaneCfg>) => void
@@ -116,15 +116,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
     p.onCommand(c.id, c.arg)
   }
 
-  const submit = () => {
-    if (p.busy) return
+  const submit = (now = false) => {
     const body = text.trim()
     // /previa <endereço>: abre na prévia em vez de mandar para o agente.
     const pv = /^\/previa\s+(\S+)/.exec(body)
     if (pv) { p.onCommand('previa', pv[1]); setText(''); return }
     if (slashOpen && filtered.length) return runCommand(filtered[slashHl])
     if (!body) return
-    p.onSend(body, files)
+    p.onSend(body, files, now)
     setText(''); setFiles([])
   }
 
@@ -135,7 +134,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
       if (e.key === 'Tab') { e.preventDefault(); return setText(filtered[slashHl].label + ' ') }
       if (e.key === 'Escape') { e.preventDefault(); return setText('') }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
+    // Enter com o agente ocupado: fila. Ctrl+Enter: interrompe e manda já.
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(e.ctrlKey || e.metaKey) }
     if (e.key === 'Escape' && p.busy) { e.preventDefault(); p.onStop() }
   }
 
@@ -224,10 +224,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
             <span className={`ring ${maxUtil == null ? 'na' : ''}`} style={{ ['--p' as any]: Math.round((maxUtil ?? 0) * 100), ['--c' as any]: usageColor(maxUtil ?? 0) }} />
             {maxUtil != null ? `${Math.round(maxUtil * 100)}%` : <Gauge size={14} />}
           </button>
-          {p.busy
-            ? <button className="send stop" onClick={p.onStop} aria-label={t('Parar (Esc)')} title={t('Parar (Esc)')}><Square size={13} fill="currentColor" /></button>
-            : <button className="send" onClick={submit} disabled={!text.trim()} aria-label={t('Enviar (Enter)')} title={t('Enviar (Enter)')}>
-                <SendArrow target={target} /></button>}
+          {p.busy && <button className="send stop" onClick={p.onStop} aria-label={t('Parar (Esc)')} title={t('Parar (Esc)')}><Square size={13} fill="currentColor" /></button>}
+          {(!p.busy || text.trim()) && (
+            <button className="send" onClick={() => submit()} disabled={!text.trim()} aria-label={p.busy ? t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já') : t('Enviar (Enter)')}
+              title={p.busy ? (conv.target === 'team' ? t('Enviar para a coordenadora (entra no próximo passo dela)') : t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já')) : t('Enviar (Enter)')}>
+              <SendArrow target={target} /></button>)}
         </div>
 
         <Popover anchor={anchors.current.model} open={openKey === 'model'} onClose={() => setOpenKey(null)}>

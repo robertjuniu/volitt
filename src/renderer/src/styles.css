@@ -616,7 +616,7 @@ button.select:disabled { opacity: .55; cursor: default; }
 .activity-head button { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); padding: 4px 8px; border-radius: 6px; transition: color var(--t-fast), background var(--t-fast); }
 .activity-head button:hover { color: var(--text-2); }
 .activity-head button.on { color: var(--text); background: var(--hover); }
-.activity-list { flex: 1; overflow-y: auto; padding: 0 6px 10px; display: grid; align-content: start; gap: 1px; }
+.activity-list { flex: 1; overflow-y: auto; padding: 0 6px 10px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 1px; }
 .activity-empty { padding: 8px 10px; font-size: 12px; color: var(--faint); }
 .act-row { display: grid; text-align: left; padding: 5px 8px; border-radius: 7px; transition: background var(--t-fast); }
 .act-row:not(:disabled):hover, .act-row.open { background: var(--hover); }
@@ -643,10 +643,6 @@ body.resizing .sidebar, body.resizing .activity { transition: none; }
 /* Perfil */
 .avatar { border-radius: 50%; object-fit: cover; flex: none; display: inline-block; }
 .avatar.empty { display: inline-grid; place-items: center; background: var(--active); color: var(--text-2); font-weight: 600; flex: none; padding: 0; animation: none; }
-.profile-tab { display: flex; align-items: center; gap: 18px; }
-.avatar-pick { border-radius: 50%; transition: filter var(--t-fast), transform var(--t-fast); }
-.avatar-pick:hover { filter: brightness(1.08); transform: scale(1.03); }
-.profile-fields { flex: 1; display: grid; gap: 10px; }
 .me-btn .me-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-greet { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; font-family: var(--display); font-weight: 520; font-size: 24px; letter-spacing: -.02em; color: var(--text); animation: rise var(--t-slow) var(--ease) backwards; }
 .pop.slash .arg { color: var(--faint); font-weight: 400; }
@@ -755,3 +751,42 @@ body.dragging webview { pointer-events: none; }
 .ext-all { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-2); margin: -10px 0 18px; cursor: pointer; }
 .suggest-row { display: flex; align-items: center; gap: 10px; font-size: 12px; min-width: 0; }
 .suggest-row .muted { min-width: 0; line-height: 1.4; }
+
+/* Arrastar conversa para um projeto */
+.proj.drop-target > .proj-row { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.conv-item[draggable='true'] { -webkit-user-drag: element; }
+
+/* Mensagem mandada com o agente ocupado: espera a vez */
+.msg.user.queued { opacity: .72; border: 1px dashed var(--border-strong); }
+.queued-tag { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
+
+/* Atualização pronta: botão na barra lateral, na cor de destaque. */
+.update-btn { color: var(--accent); }
+.update-btn:hover { color: var(--accent); background: var(--accent-soft); }
+
+/* Atividade agrupada: uma resposta por grupo, eventos em destaque. */
+.act-group { margin: 1px 0; min-width: 0; }
+.act-ghead { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; overflow: hidden; padding: 5px 8px; border-radius: 7px; font-size: 12px; color: var(--text-2); text-align: left; transition: background var(--t-fast) var(--ease); }
+.act-ghead:hover { background: var(--hover); }
+.act-chev { flex: none; color: var(--faint); transition: transform var(--t-fast) var(--ease); }
+.act-group.open .act-chev { transform: rotate(90deg); }
+.act-who { font-weight: 600; color: var(--text); flex: none; }
+.act-sum { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.act-fail { color: var(--err); }
+.act-gbody { margin: 0 0 4px 13px; padding-left: 4px; border-left: 2px solid var(--border); }
+.act-kind { display: inline-flex; flex: none; width: 14px; justify-content: center; color: var(--muted); }
+.act-kind.err { color: var(--err); }
+.act-label.mono { font-family: var(--mono); font-size: 11.5px; }
+.act-event { display: grid; margin: 5px 2px; padding: 7px 9px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border); cursor: pointer; }
+.act-event.flat { cursor: default; }
+.act-event .act-label { font-weight: 600; color: var(--text); }
+.act-ok { color: var(--ok); flex: none; }
+.act-err { color: var(--err); flex: none; }
+.act-evdetail { margin-top: 3px; font-size: 11.5px; line-height: 1.45; color: var(--muted); white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.act-evdetail.open { display: block; max-height: 260px; overflow-y: auto; }
+
+/* Nome e foto, no topo da aba Geral. */
+.profile-tab { display: flex; align-items: center; gap: 18px; }
+.avatar-pick { border-radius: 50%; transition: filter var(--t-fast), transform var(--t-fast); }
+.avatar-pick:hover { filter: brightness(1.08); transform: scale(1.03); }
+.profile-fields { flex: 1; display: grid; gap: 10px; }

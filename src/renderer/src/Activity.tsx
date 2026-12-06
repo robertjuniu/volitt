@@ -1,46 +1,18 @@
-import { ExternalLink, Image as ImageIcon, Maximize2, Minimize2, Plus, RotateCw, X } from 'lucide-react'
+import { Brain, Check, ChevronRight, ExternalLink, FileText, Image as ImageIcon, Loader2, Maximize2, Minimize2, Plus, RotateCw, Search, SquareTerminal, Wrench, X } from 'lucide-react'
 import { t } from '../../shared/i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { AgentDef } from '../../shared/types'
 import type { Conversation, Msg } from './state'
 import { sideColor } from './ui'
+import { activityFeed, type Group, type Highlight, type Kind, type Row } from './activity-feed'
 
-interface Item { id: string; ts: number; side?: 0 | 1; label: string; detail?: string; ok?: boolean; images?: string[] }
-
-const textOf = (m: Msg) => m.parts.map((x) => (x.k === 'text' ? x.text : '')).join(' ').trim()
+const KIND_ICON: Record<Kind, ReactNode> = {
+  cmd: <SquareTerminal size={12} />, file: <FileText size={12} />, search: <Search size={12} />, think: <Brain size={12} />, other: <Wrench size={12} />
+}
 const hhmm = (ts: number) => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
 /** Caminho local salvo pelo app → endereço que a página consegue carregar. */
 export const fileUrl = (p: string) => (/^(https?|file|data):/i.test(p) ? p : 'file:///' + p.replace(/\\/g, '/').replace(/^\/+/, ''))
-
-/** Bastidores da conversa (repasses entre agentes, ferramentas, resultado da equipe, avisos do app), fora do chat. */
-export function activityItems(conv: Conversation, agents: AgentDef[]): Item[] {
-  const name = (i: 0 | 1) => agents.find((a) => a.id === conv.panes[i].agentId)?.name ?? t('Agente {side}', { side: 'AB'[i] })
-  const items: Item[] = []
-  conv.panes.forEach((pane, idx) => {
-    const i = idx as 0 | 1
-    for (const m of pane.messages) {
-      if (m.from === 'peer') items.push({ id: m.id, ts: m.ts, side: i, label: `${m.peer ?? name((1 - i) as 0 | 1)} → ${name(i)}`, detail: textOf(m) })
-      else if (m.from === 'agent') {
-        for (const [n, p] of m.parts.entries()) {
-          if (p.k === 'tool') items.push({ id: `${m.id}-${n}`, ts: m.ts, side: i, ok: p.status === 'error' ? false : undefined, images: p.images,
-            label: `${name(i)} · ${p.id === '__log' ? t('avisos da CLI') : p.title}`, detail: [p.detail, p.output].filter(Boolean).join('\n\n') || undefined })
-          if (p.k === 'thinking' && p.text.trim()) items.push({ id: `${m.id}-${n}`, ts: m.ts, side: i, label: `${name(i)} · ${t('raciocínio')}`, detail: p.text.trim() })
-        }
-      }
-      else if (m.from === 'app' && m.status !== 'error') {
-        for (const [n, p] of m.parts.entries()) {
-          if (p.k === 'text') items.push({ id: `${m.id}-${n}`, ts: m.ts, label: p.text })
-          if (p.k === 'summary') items.push({ id: `${m.id}-${n}`, ts: m.ts, ok: true, label: p.decision,
-            detail: p.items.map((it) => `${it.label}\n${it.values.map((v) => `• ${v}`).join('\n')}`).join('\n\n') })
-          if (p.k === 'check') items.push({ id: `${m.id}-${n}`, ts: m.ts, side: i, ok: p.ok, label: p.title, detail: p.output })
-        }
-      }
-    }
-  })
-  // O mesmo aviso vai para os dois lados: mostra uma vez só.
-  return items.sort((a, b) => a.ts - b.ts).filter((it, k, arr) => !arr.slice(0, k).some((o) => o.label === it.label && Math.abs(o.ts - it.ts) < 3000))
-}
 
 /** Uma conversa só tem chat visível: o resto (bastidores) fica neste painel. */
 export const isBackstage = (m: Msg) => m.from === 'peer' || (m.from === 'app' && m.status !== 'error')
@@ -63,13 +35,18 @@ export function Activity({ conv, agents, open, width, full, tab, onTab, onResize
   onFull: (on: boolean) => void; reloadSignal: number
 }) {
   const [expanded, setExpanded] = useState<string | null>(null)
+  // Grupo aberto/fechado pela pessoa; sem escolha, fica aberto só o mais recente (ou o que está rodando).
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({})
   const [zoom, setZoom] = useState<string | null>(null)
-  const items = activityItems(conv, agents)
+  const feed = activityFeed(conv, agents)
+  const lastGroup = [...feed].reverse().find((e) => e.type === 'group')?.id
+  const rowCount = feed.reduce((n, e) => n + (e.type === 'group' ? e.rows.length : 1), 0)
+  const toggle = (id: string) => setExpanded(expanded === id ? null : id)
   const list = useRef<HTMLDivElement>(null)
   const hasPreview = tabs.length > 0
   const showPreview = hasPreview && (tab === 'preview' || full)
   // Novas linhas: acompanha o fim da lista, a menos que o usuário esteja lendo mais acima.
-  useEffect(() => { const el = list.current; if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight }, [items.length])
+  useEffect(() => { const el = list.current; if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 80) el.scrollTop = el.scrollHeight }, [rowCount])
   const closePreview = () => { onTabs([], 0); onTab('activity'); onFull(false) }
   return (
     <aside className={`activity ${open || full ? '' : 'closed'} ${full ? 'full' : ''}`} style={full ? undefined : { width: open ? width : 0, ['--aw' as any]: `${width}px` }}
@@ -91,31 +68,75 @@ export function Activity({ conv, agents, open, width, full, tab, onTab, onResize
           <Preview tabs={tabs} active={active} onTabs={onTabs} reloadSignal={reloadSignal} visible={open || full} full={full} onFull={onFull} onCloseAll={closePreview} />
         ) : (
           <div className="activity-list" ref={list}>
-            {!items.length && <div className="activity-empty">{t('Sem atividade.')}</div>}
-            {items.map((it) => (
-              <div key={it.id} className={`act-row ${expanded === it.id ? 'open' : ''} ${it.detail || it.images ? '' : 'flat'}`}
-                role="button" tabIndex={it.detail || it.images ? 0 : -1} onClick={() => (it.detail || it.images) && setExpanded(expanded === it.id ? null : it.id)}>
-                <span className="act-line">
-                  <i className="act-dot" style={{ background: it.ok === true ? 'var(--ok)' : it.ok === false ? 'var(--err)' : it.side !== undefined ? sideColor(it.side) : 'var(--faint)' }} />
-                  <span className="act-label">{it.label}</span>
-                  {it.images && <ImageIcon size={12} className="act-img-ico" />}
-                  <span className="act-time">{hhmm(it.ts)}</span>
-                </span>
-                {(it.detail || it.images) && (
-                  <span className="act-detail"><span><span className="act-scroll">
-                    {it.images && <span className="act-images">{it.images.map((src) => (
-                      <img key={src} src={fileUrl(src)} alt="" onClick={(e) => { e.stopPropagation(); setZoom(src) }} />
-                    ))}</span>}
-                    {it.detail}
-                  </span></span></span>
-                )}
-              </div>
-            ))}
+            {!feed.length && <div className="activity-empty">{t('Sem atividade.')}</div>}
+            {feed.map((e) => e.type === 'event'
+              ? <EventCard key={e.id} e={e} open={expanded === e.id} onToggle={() => toggle(e.id)} />
+              : <GroupBlock key={e.id} g={e} open={openGroups[e.id] ?? (e.id === lastGroup || e.running)}
+                  onOpen={(v) => setOpenGroups({ ...openGroups, [e.id]: v })} expanded={expanded} onToggle={toggle} onZoom={setZoom} />)}
           </div>
         )}
       </div>
       {zoom && createPortal(<div className="lightbox" onClick={() => setZoom(null)}><img src={fileUrl(zoom)} alt="" /></div>, document.body)}
     </aside>
+  )
+}
+
+/** Uma resposta de um agente: cabeçalho com o resumo e, aberto, as ações uma por linha. */
+function GroupBlock({ g, open, onOpen, expanded, onToggle, onZoom }: {
+  g: Group; open: boolean; onOpen: (v: boolean) => void; expanded: string | null; onToggle: (id: string) => void; onZoom: (src: string) => void
+}) {
+  return (
+    <div className={`act-group ${open ? 'open' : ''}`}>
+      <button className="act-ghead" onClick={() => onOpen(!open)} aria-expanded={open}>
+        <ChevronRight size={12} className="act-chev" />
+        <i className="act-dot" style={{ background: sideColor(g.side) }} />
+        <b className="act-who">{g.name}</b>
+        <span className="act-sum">{g.summary}{g.failed > 0 && <span className="act-fail"> · {g.failed === 1 ? t('1 falhou') : t('{n} falharam', { n: g.failed })}</span>}</span>
+        {g.running ? <Loader2 size={11} className="spin act-time" /> : <span className="act-time">{hhmm(g.ts)}</span>}
+      </button>
+      {open && (
+        <div className="act-gbody" style={{ borderColor: sideColor(g.side) }}>
+          {g.rows.map((r) => <RowItem key={r.id} r={r} open={expanded === r.id} onToggle={() => onToggle(r.id)} onZoom={onZoom} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Uma ação dentro do grupo: ícone do tipo, rótulo curto e, clicando, o detalhe (entrada, saída, imagens). */
+function RowItem({ r, open, onToggle, onZoom }: { r: Row; open: boolean; onToggle: () => void; onZoom: (src: string) => void }) {
+  const more = !!(r.detail || r.images)
+  return (
+    <div className={`act-row ${open ? 'open' : ''} ${more ? '' : 'flat'}`} role="button" tabIndex={more ? 0 : -1} onClick={() => more && onToggle()}>
+      <span className="act-line">
+        <span className={`act-kind ${r.ok === false ? 'err' : ''}`}>{r.running ? <Loader2 size={12} className="spin" /> : r.ok === false ? <X size={12} /> : KIND_ICON[r.kind]}</span>
+        <span className={`act-label ${r.kind === 'cmd' ? 'mono' : ''}`}>{r.label}</span>
+        {r.images && <ImageIcon size={12} className="act-img-ico" />}
+      </span>
+      {more && (
+        <span className="act-detail"><span><span className="act-scroll">
+          {r.images && <span className="act-images">{r.images.map((src) => (
+            <img key={src} src={fileUrl(src)} alt="" onClick={(ev) => { ev.stopPropagation(); onZoom(src) }} />
+          ))}</span>}
+          {r.detail}
+        </span></span></span>
+      )}
+    </div>
+  )
+}
+
+/** Repasse entre agentes, teste do projeto, resultado da Equipe ou aviso do app: cartão em destaque. */
+function EventCard({ e, open, onToggle }: { e: Highlight; open: boolean; onToggle: () => void }) {
+  return (
+    <div className={`act-event ${open ? 'open' : ''} ${e.detail ? '' : 'flat'}`} role="button" tabIndex={e.detail ? 0 : -1} onClick={() => e.detail && onToggle()}>
+      <span className="act-line">
+        {e.ok === true ? <Check size={12} className="act-ok" /> : e.ok === false ? <X size={12} className="act-err" />
+          : <i className="act-dot" style={{ background: e.side !== undefined ? sideColor(e.side) : 'var(--faint)' }} />}
+        <b className="act-label">{e.title}</b>
+        <span className="act-time">{hhmm(e.ts)}</span>
+      </span>
+      {e.detail && <span className={`act-evdetail ${open ? 'open' : ''}`}>{e.detail}</span>}
+    </div>
   )
 }
 

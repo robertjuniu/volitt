@@ -121,7 +121,41 @@ function decryptPassword(enc?: string): string | undefined {
   try { return safeStorage.decryptString(Buffer.from(enc, 'base64')) } catch { return undefined }
 }
 
-function sshConfig(c: Connection): ConnectConfig {
+/** Lê o ~/.ssh/config (o mesmo que o ssh do sistema, o Claude Code e o Codex usam). */
+const readSshConfig = () => { try { return readFileSync(join(homedir(), '.ssh', 'config'), 'utf8') } catch { return '' } }
+
+/**
+ * Campos do bloco `Host <apelido>` do ~/.ssh/config. Como no ssh, vale o primeiro valor de cada campo.
+ * shortcut: só apelidos exatos (sem curingas * ?, Match nem Include), quando alguém precisar, usar um parser completo.
+ */
+export function sshAlias(alias: string, text = readSshConfig()) {
+  const out: { host?: string; user?: string; port?: number; keyPath?: string } = {}
+  let on = false
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.trim().match(/^(\w+)\s*(?:=\s*|\s)\s*(.+)$/)
+    if (!m || raw.trim().startsWith('#')) continue
+    const k = m[1].toLowerCase(), v = m[2].trim().replace(/^"(.*)"$/, '$1')
+    if (k === 'host' || k === 'match') { on = k === 'host' && v.split(/\s+/).includes(alias); continue }
+    if (!on) continue
+    if (k === 'hostname') out.host ??= v
+    else if (k === 'user') out.user ??= v
+    else if (k === 'port') out.port ??= Number(v) || undefined
+    else if (k === 'identityfile') out.keyPath ??= v.replace(/^~(?=[\\/])/, homedir())
+  }
+  return out
+}
+
+/** Host digitado como apelido do ~/.ssh/config: completa endereço, usuário, porta e chave. O que foi preenchido no Volitt vale mais. */
+export function withSshAlias(c: Connection, text?: string): Connection {
+  const a = sshAlias(c.host ?? '', text)
+  if (!a.host && !a.user && !a.port && !a.keyPath) return c
+  const useKey = !!a.keyPath && !c.keyPath && c.auth !== 'password'
+  return { ...c, host: a.host ?? c.host, user: c.user || a.user, port: c.port && c.port !== 22 ? c.port : a.port ?? c.port,
+    ...(useKey ? { auth: 'key' as const, keyPath: a.keyPath } : {}) }
+}
+
+function sshConfig(conn: Connection): ConnectConfig {
+  const c = withSshAlias(conn)
   const cfg: ConnectConfig = {
     host: c.host, port: c.port || 22, username: c.user, readyTimeout: 20000, keepaliveInterval: 15000,
     hostVerifier: (key: Buffer) => {
@@ -210,7 +244,8 @@ export async function spawnProc(c: Connection, command: string, args: string[], 
 }
 
 /** Executa um comando de shell com tempo limite (testes do perfil, diagnóstico, git). */
-export async function runShell(c: Connection, cwd: string, command: string, timeoutMs: number, onOutput?: (t: string) => void, full = false): Promise<CmdResult> {
+/** onKill recebe a função que interrompe o comando (o Parar da Equipe usa no teste do projeto). */
+export async function runShell(c: Connection, cwd: string, command: string, timeoutMs: number, onOutput?: (t: string) => void, full = false, onKill?: (kill: () => void) => void): Promise<CmdResult> {
   const t0 = Date.now()
   let proc: Proc
   if (c.kind === 'ssh') proc = await spawnSsh(c, '', [], cwd, command)
@@ -222,7 +257,10 @@ export async function runShell(c: Connection, cwd: string, command: string, time
     child.stdout.setEncoding('utf8').on('data', (d) => { out += d; onOutput?.(d) })
     child.stderr.setEncoding('utf8').on('data', (d) => { err += d; onOutput?.(d) })
     let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; if (child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => child.kill()) }, timeoutMs)
+    // O shell abre o comando como filho: no Windows, só o taskkill /T derruba a árvore inteira.
+    const killTree = () => { if (isWin && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => child.kill()); else child.kill() }
+    onKill?.(killTree)
+    const timer = setTimeout(() => { timedOut = true; killTree() }, timeoutMs)
     const code = await new Promise<number | null>((res) => { child.on('error', (e) => { err += e.message; res(-1) }); child.on('close', res) })
     clearTimeout(timer)
     return { code, stdout: full ? out : tail(out), stderr: tail(err), timedOut, durationMs: Date.now() - t0 }
@@ -231,6 +269,7 @@ export async function runShell(c: Connection, cwd: string, command: string, time
   proc.onLine((l) => { out += l + '\n'; onOutput?.(l + '\n') })
   proc.onStderr((t) => { err += t; onOutput?.(t) })
   proc.end()
+  onKill?.(() => proc.kill())
   const timer = setTimeout(() => { timedOut = true; proc.kill() }, timeoutMs)
   const code = await proc.done
   clearTimeout(timer)
@@ -281,12 +320,12 @@ export async function openTerminal(c: Connection, a: AgentDef, args: string[], c
   let line: string, dir = homedir()
   if (c.kind === 'ssh') {
     if (!/^[\w.\/~-]+$/.test(a.command)) throw new Error(t('Comando do agente inválido para SSH.'))
-    if (!/^[\w.:-]+$/.test(c.host ?? '') || !/^[\w.-]+$/.test(c.user ?? '')) throw new Error(t('Host ou usuário SSH inválido.'))
+    if (!/^[\w.:-]+$/.test(c.host ?? '') || !/^[\w.-]*$/.test(c.user ?? '')) throw new Error(t('Host ou usuário SSH inválido.'))
     if (c.keyPath?.includes('"')) throw new Error(t('Caminho da chave inválido.'))
     if (!/^[\w.\/~ -]*$/.test(cwd)) throw new Error(t('Pasta inválida.'))
     const key = c.auth === 'key' && c.keyPath ? ` -i "${c.keyPath.replace(/^~(?=[\\/])/, homedir())}"` : ''
     const cd = cwd && cwd !== '~' ? `cd ${cwd.replace(/ /g, '\\ ')} && ` : ''
-    line = `ssh -t${c.port && c.port !== 22 ? ` -p ${Number(c.port)}` : ''}${key} ${c.user}@${c.host} "bash -lc '${cd}${[a.command, ...args].join(' ')}'"`
+    line = `ssh -t${c.port && c.port !== 22 ? ` -p ${Number(c.port)}` : ''}${key} ${c.user ? c.user + '@' : ''}${c.host} "bash -lc '${cd}${[a.command, ...args].join(' ')}'"`
   } else {
     const path = await resolveLocal(a.command)
     if (!path) throw new Error(t('"{cmd}" não foi encontrado neste computador.', { cmd: a.command }))

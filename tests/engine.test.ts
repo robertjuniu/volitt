@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, test } from 'node:test'
 import { createParser } from '../src/main/adapters.ts'
 import {
-  applyEvent, conversationText, extractBlock, formatHandoff, formatReport, formatTools, gitDiff, modelId, shareContext, sideText, stripBlocks
+  applyEvent, conversationText, extractBlock, formatHandoff, formatReport, formatTools, gitDiff, modelId, seenMarks, shareContext, sideText, stripBlocks
 } from '../src/renderer/src/engine.ts'
 import type { Msg } from '../src/renderer/src/state.ts'
 import type { AgentEvent, CmdResult, RunResult } from '../src/shared/types.ts'
@@ -102,9 +102,10 @@ describe('formatTools', () => {
     assert.doesNotMatch(out, /passo 6/)
   })
 
-  test('execução ainda em andamento não aparece como [ok]', { todo: 'EQP-10' }, () => {
+  test('execução ainda em andamento não aparece como [ok]', () => {
     const out = formatTools([{ title: 'Comando · npm test', status: 'running' }])
     assert.doesNotMatch(out, /\[ok\] Comando · npm test/)
+    assert.equal(out, `${HEADER}\n\n[sem resultado] Comando · npm test`)
   })
 })
 
@@ -179,6 +180,28 @@ describe('shareContext', () => {
     assert.equal(shareContext(makeState(), conv(), 1), `${PEER}\nUsuário para Claude CLI: Pergunta para A\n\nClaude CLI: Resposta de A`)
   })
 
+  test('resposta que começou antes de peerSeenAt e terminou depois entra (doneAt vale mais que ts)', () => {
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30 })]), makePane('codex', [], { peerSeenAt: 20 })] })
+    assert.equal(shareContext(makeState(), c, 1), `${PEER}\nClaude CLI: Resposta longa de A`)
+    c.panes[1].peerSeenAt = 30
+    assert.equal(shareContext(makeState(), c, 1), '')
+  })
+
+  test('seenMarks: só o que já tinha terminado no estado conta como visto, sem voltar atrás', () => {
+    const profile = makeProfile({ memory: [
+      { convId: 'c1', title: 'Esta', summary: 'x', updatedAt: 90 },
+      { convId: 'c2', title: 'Outra', summary: 'y', updatedAt: 40 }
+    ] })
+    const c = makeConv({ profileId: 'p1', panes: [
+      makePane('claude', [msg('user', 'Pergunta', 10), msg('agent', 'Curta', 12, { doneAt: 30 }), msg('agent', 'Ainda escrevendo', 35, { status: 'streaming' })]),
+      makePane('codex', [], { peerSeenAt: 5, memSeenAt: 1 })
+    ] })
+    assert.deepEqual(seenMarks(makeState({ profiles: [profile] }), c, 1), { peerSeenAt: 30, memSeenAt: 40 })
+    c.panes[1].peerSeenAt = 50
+    c.panes[1].memSeenAt = 60
+    assert.deepEqual(seenMarks(makeState({ profiles: [profile] }), c, 1), { peerSeenAt: 50, memSeenAt: 60 })
+  })
+
   test('nada novo do outro lado dá texto vazio; as falas do próprio lado nunca entram', () => {
     assert.equal(shareContext(makeState(), conv(20), 1), '')
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)
@@ -207,10 +230,13 @@ describe('gitDiff', () => {
   const result = (stdout: string, code = 0): CmdResult => ({ code, stdout, stderr: '', timedOut: false, durationMs: 1 })
   const state = () => makeState({ conversations: [makeConv({ path: 'C:/projeto' })] })
 
-  test('stat vazio dá texto vazio e não pede o diff completo', async () => {
+  const LS_NEW = 'git -c core.quotePath=false ls-files --others --exclude-standard'
+
+  test('stat vazio e nada fora do git dá texto vazio e não pede o diff completo', async () => {
     respond('shell', async () => result('  \n'))
     assert.equal(await gitDiff(state(), 'c1'), '')
-    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]), [['local', 'C:/projeto', 'git --no-pager diff --stat', 20]])
+    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]),
+      [['local', 'C:/projeto', 'git --no-pager diff --stat', 20], ['local', 'C:/projeto', LS_NEW, 20]])
   })
 
   test('git com erro dá texto vazio', async () => {
@@ -219,16 +245,49 @@ describe('gitDiff', () => {
   })
 
   test('junta o stat e o diff, cortando o diff em 6000 caracteres', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : 'd'.repeat(7000)))
+    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : command === LS_NEW ? '' : 'd'.repeat(7000)))
     assert.equal(await gitDiff(state(), 'c1'), `soma.ts | 2 +-\n 1 file changed\n\n${'d'.repeat(6000)}`)
-    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', 'git --no-pager diff'])
+    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', LS_NEW, 'git --no-pager diff'])
   })
 
-  test('usa a pasta do painel implementador quando ele tem pasta própria', { todo: 'EQP-02' }, async () => {
+  test('arquivo novo no SSH: nome com aspas simples vai escapado para o sh e nada passa por git add', async () => {
+    const ssh = { id: 'vps', name: 'VPS', kind: 'ssh' as const }
+    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? "it's.ts\n" : command.includes('--no-index') ? '+novo\n' : ''))
+    const s = makeState({ connections: [ssh], conversations: [makeConv({ connectionId: 'vps', path: '/srv/app' })] })
+    assert.equal(await gitDiff(s, 'c1'), "Arquivos novos, fora do git:\n it's.ts\n\n+novo\n")
+    const commands = callsTo('shell').map((a) => a[2])
+    assert.deepEqual(commands, ['git --no-pager diff --stat', LS_NEW, "git --no-pager diff --no-index -- /dev/null 'it'\\''s.ts'"])
+    assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
+  })
+
+  // Revisão do Copilot no PR 3: o runShell devolve só '…\n' e o fim de uma saída grande, sem o cabeçalho do arquivo.
+  test('arquivo novo grande demais: o trecho cortado não entra como conteúdo, só o aviso com o nome', async () => {
+    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? '…\npedaço-de-nome.txt\ngrande.txt\n'
+      : command.includes('--no-index') ? '…\n+linha do meio do arquivo\n+outra\n' : ''))
+    const out = await gitDiff(state(), 'c1')
+    assert.equal(out, 'Arquivos novos, fora do git:\n (… lista cortada no início)\n grande.txt\n\n(arquivo novo grande.txt: grande demais, conteúdo omitido)\n')
+    assert.deepEqual(callsTo('shell').map((a) => a[2]).filter((c) => c.includes('--no-index')), ['git --no-pager diff --no-index -- /dev/null ' + (process.platform === 'win32' ? '"grande.txt"' : "'grande.txt'")])
+  })
+
+  test('diff dos rastreados cortado no início: começa no próximo arquivo inteiro, com aviso', async () => {
+    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' a.ts | 900 +\n b.ts | 1 +\n' : command === LS_NEW ? ''
+      : '…\n+meio de a.ts\n+fim de a.ts\ndiff --git a/b.ts b/b.ts\n+b\n'))
+    assert.equal(await gitDiff(state(), 'c1'),
+      'a.ts | 900 +\n b.ts | 1 +\n\n(diff dos arquivos rastreados: grande demais, o início foi omitido)\ndiff --git a/b.ts b/b.ts\n+b\n')
+  })
+
+  test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
     respond('shell', async () => result(''))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 0, panes: [makePane('claude'), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex'])
+    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex', 'C:/projeto-wt/codex'])
+  })
+
+  test('com a coordenação no lado B, a pasta própria do lado A é a do diff', async () => {
+    respond('shell', async () => result(''))
+    const conv = makeConv({ path: 'C:/projeto', coordinator: 1, panes: [makePane('claude', [], { cwd: 'C:/projeto-wt/claude' }), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
+    await gitDiff(makeState({ conversations: [conv] }), conv.id)
+    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/claude', 'C:/projeto-wt/claude'])
   })
 })
 
@@ -247,7 +306,7 @@ describe('gitDiff com git de verdade', () => {
       const r = spawnSync(command, { cwd, shell: true, encoding: 'utf8' })
       return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, durationMs: 0 }
     })
-    return { dir, state: makeState({ conversations: [makeConv({ path: dir })] }) }
+    return { dir, git, state: makeState({ conversations: [makeConv({ path: dir })] }) }
   }
 
   test('arquivo rastreado alterado aparece no stat e no diff', async (t) => {
@@ -258,10 +317,16 @@ describe('gitDiff com git de verdade', () => {
     assert.match(out, /^\+export const soma = \(a: number, b: number\) => a \+ b$/m)
   })
 
-  test('arquivo novo, ainda fora do git, entra no diff', { todo: 'EQP-03' }, async (t) => {
-    const { dir, state } = repo(t)
+  test('arquivo novo, ainda fora do git, entra no diff sem mexer no índice', async (t) => {
+    const { dir, git, state } = repo(t)
     writeFileSync(join(dir, 'novo.ts'), 'export const novo = 1\n')
-    assert.match(await gitDiff(state, 'c1'), /novo\.ts/)
+    writeFileSync(join(dir, '.gitignore'), '*.log\n')
+    writeFileSync(join(dir, 'ignorado.log'), 'não entra\n')
+    const out = await gitDiff(state, 'c1')
+    assert.match(out, /novo\.ts/)
+    assert.match(out, /^\+export const novo = 1$/m)
+    assert.doesNotMatch(out, /ignorado|não entra/)
+    assert.equal(git('status', '--porcelain').toString(), '?? .gitignore\n?? novo.ts\n')
   })
 })
 
@@ -365,7 +430,7 @@ describe('send com contexto compartilhado', () => {
     assert.match(lastPrompt(), /Mensagem do usuário para você:\nPergunta para B$/)
   })
 
-  test('B envia enquanto A responde e depois recebe a resposta final de A', { todo: 'CON-01' }, async (t) => {
+  test('B envia enquanto A responde e depois recebe a resposta final de A', async (t) => {
     let clock = 1000
     t.mock.method(Date, 'now', () => clock)
     let finishA = () => {}
@@ -389,8 +454,8 @@ describe('send com contexto compartilhado', () => {
   })
 
   // Visto no app: o Codex falhou por cota e, no envio seguinte, B disse que não havia resposta do outro agente.
-  // Hoje o send marca peerSeenAt (e memSeenAt) antes de rodar, então um envio que falha consome o contexto.
-  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', { todo: 'CON-02' }, async (t) => {
+  // O send marcava peerSeenAt (e memSeenAt) antes de rodar, então um envio que falhava consumia o contexto (CON-02).
+  test('envio de B que falha não consome o contexto de A: o próximo envio ainda o leva', async (t) => {
     let clock = 1000
     t.mock.method(Date, 'now', () => clock)
     let failB = true
@@ -409,5 +474,77 @@ describe('send com contexto compartilhado', () => {
     failB = false
     await engine.send(conv.id, 1, 'Primeira para B, de novo', { share: true })
     assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+  })
+
+  test('modelo indisponível: a nova tentativa leva o contexto e, se der certo, ele conta como visto', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    respond('run', async (req, onEvent) => {
+      if (req.paneKey.endsWith(':0')) { onEvent({ t: 'text', delta: 'Resposta final de A' }); return { ok: true, text: 'Resposta final de A' } }
+      return req.model === 'gpt-livre' ? { ok: true, text: 'ok' } : { ok: false, text: '', error: 'model_not_found' }
+    })
+    const conv = makeConv({ title: 'Nova conversa' })
+    const { engine, state } = mountEngine(makeState({ conversations: [conv], learnedModels: { codex: [{ id: 'gpt-livre', label: 'GPT livre' }] } }))
+    await engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    clock = 2000
+    const r = await engine.send(conv.id, 1, 'Pergunta para B', { share: true })
+    assert.equal(r.ok, true)
+    assert.equal(callsTo('run').length, 3)
+    assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
+    assert.ok(state().conversations[0].panes[1].peerSeenAt)
+    clock = 3000
+    await engine.send(conv.id, 1, 'Outra para B', { share: true })
+    assert.doesNotMatch(lastPrompt(), /Resposta final de A/)
+  })
+
+  /** A responde em duas partes; finishA entrega o fim e encerra a execução de A. */
+  const slowA = () => {
+    const ctl = { finishA: () => {} }
+    respond('run', (req, onEvent) => {
+      if (!req.paneKey.endsWith(':0')) return Promise.resolve<RunResult>({ ok: true, text: 'ok' })
+      onEvent({ t: 'text', delta: 'Rascunho de A' })
+      return new Promise<RunResult>((res) => {
+        ctl.finishA = () => { onEvent({ t: 'text', delta: ' e resposta final de A' }); res({ ok: true, text: 'Rascunho de A e resposta final de A' }) }
+      })
+    })
+    return ctl
+  }
+
+  // Revisão do Copilot no PR 3: A termina no mesmo milissegundo em que B envia, mas B monta o prompt antes.
+  test('A termina no mesmo milissegundo em que B envia: o envio seguinte de B leva a resposta final de A', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    const ctl = slowA()
+    const { conv, engine } = setup()
+    const a = engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    clock = 2000
+    ctl.finishA()
+    // O fim de A só é aplicado depois que B monta o prompt (o resto do send de A roda numa microtask).
+    const b = engine.send(conv.id, 1, 'Primeira para B', { share: true })
+    await Promise.all([a, b])
+    clock = 3000
+    await engine.send(conv.id, 1, 'Segunda para B', { share: true })
+    assert.match(lastPrompt(), /resposta final de A/)
+  })
+
+  // No App, stateRef.current só recebe o estado novo na renderização: um envio logo depois do fim de A lê A ainda em andamento.
+  test('B envia com um estado atrasado, em que A ainda responde: o envio seguinte de B leva a resposta final de A', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    const ctl = slowA()
+    const conv = makeConv({ title: 'Nova conversa' })
+    const { engine, render } = mountEngine(makeState({ conversations: [conv] }), { manualRender: true })
+    const a = engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    render()
+    clock = 2000
+    ctl.finishA()
+    await a
+    // A terminou em 2000, mas a tela ainda não renderizou: B, em 3000, ainda vê A respondendo.
+    clock = 3000
+    await engine.send(conv.id, 1, 'Primeira para B', { share: true })
+    render()
+    clock = 4000
+    await engine.send(conv.id, 1, 'Segunda para B', { share: true })
+    assert.match(lastPrompt(), /resposta final de A/)
   })
 })

@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, Download, Puzzle, UserRound, KeyRound, CheckCircle2, FolderOpen, History, Keyboard, Loader2, Monitor, Palette, Plug, Plus, RefreshCw, Server, Settings as Gear, Trash2, X, XCircle } from 'lucide-react'
+import { AlertCircle, Bot, Download, Puzzle, Cog, KeyRound, CheckCircle2, FolderOpen, History, Keyboard, Loader2, Monitor, Palette, Plug, Plus, RefreshCw, Server, Settings as Gear, Trash2, X, XCircle } from 'lucide-react'
 import { getLang, t } from '../../shared/i18n'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type { AdapterKind, AgentDef, Connection } from '../../shared/types'
@@ -8,8 +8,9 @@ import {
 import { Extensions } from './Extensions'
 import { ImportTab } from './Import'
 import { Avatar, Glyph, Select, fmtAgo } from './ui'
+import { useUpdate } from './update'
 
-export type SettingsTab = 'perfil' | 'aparencia' | 'conexoes' | 'agentes' | 'extensoes' | 'importar' | 'historico' | 'atalhos'
+export type SettingsTab = 'geral' | 'aparencia' | 'conexoes' | 'agentes' | 'extensoes' | 'importar' | 'historico' | 'atalhos'
 
 interface Props {
   state: AppState
@@ -23,7 +24,7 @@ interface Props {
 }
 
 const TABS: { id: SettingsTab; label: string; icon: ReactNode }[] = [
-  { id: 'perfil', label: 'Perfil', icon: <UserRound size={15} /> },
+  { id: 'geral', label: 'Geral', icon: <Cog size={15} /> },
   { id: 'aparencia', label: 'Aparência', icon: <Palette size={15} /> },
   { id: 'conexoes', label: 'Conexões', icon: <Plug size={15} /> },
   { id: 'agentes', label: 'Agentes (CLIs)', icon: <Bot size={15} /> },
@@ -47,7 +48,7 @@ export function SettingsModal(p: Props) {
             <button className="icon-btn" onClick={p.onClose} aria-label={t('Fechar')} autoFocus><X size={17} /></button>
           </div>
           <div className="modal-content" key={p.tab}>
-            {p.tab === 'perfil' && <ProfileTab {...p} />}
+            {p.tab === 'geral' && <><ProfileTab {...p} /><Updates /></>}
             {p.tab === 'aparencia' && <Appearance {...p} />}
             {p.tab === 'extensoes' && <Extensions state={p.state} detections={p.detections} />}
             {p.tab === 'importar' && <ImportTab state={p.state} update={p.update} />}
@@ -149,6 +150,33 @@ function Appearance(p: Props) {
     </>
   )
 }
+/** Procurar e instalar atualizações (só no app instalado). */
+function Updates() {
+  const u = useUpdate()
+  const [version, setVersion] = useState('')
+  useEffect(() => { api.appVersion().then(setVersion) }, [])
+  const busy = u.state === 'checking' || u.state === 'downloading'
+  const msg = {
+    idle: '', unsupported: t('Disponível só no app instalado.'), checking: t('Procurando…'),
+    none: t('Você está na versão mais recente.'), downloading: t('Baixando a atualização…'),
+    ready: u.version ? t('Versão {v} pronta para instalar.', { v: u.version }) : t('Atualização pronta para instalar.'),
+    error: t('Não deu para procurar: {error}', { error: u.error ?? '' })
+  }[u.state]
+  return (
+    <div className="section">
+      <h4>{t('Atualizações')}</h4>
+      <p className="desc">{t('Versão instalada: {v}', { v: version })}</p>
+      <div className="inline" style={{ marginTop: 8 }}>
+        {u.state === 'ready' || u.state === 'downloading'
+          ? <button className="btn primary" onClick={() => api.installUpdate()} disabled={u.state !== 'ready'}>
+              {u.state !== 'ready' ? <Loader2 size={14} className="spin" /> : <Download size={14} />}{t('Atualizar e reiniciar')}</button>
+          : <button className="btn" onClick={() => api.checkUpdates()} disabled={busy || u.state === 'unsupported'}>
+              {busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Procurar atualizações')}</button>}
+        {msg && <span style={{ fontSize: 12.5, color: u.state === 'error' ? 'var(--err)' : 'var(--muted)' }}>{msg}</span>}
+      </div>
+    </div>
+  )
+}
 
 // ---------- Conexões ----------
 
@@ -197,10 +225,10 @@ function SshCard(p: Props & { c: Connection }) {
       <div style={{ marginTop: 12 }}>
         <div className="row3">
           <label className="field"><span>{t('Nome')}</span><input className="input" value={c.name} onChange={(e) => set({ name: e.target.value })} /></label>
-          <label className="field"><span>{t('Usuário')}</span><input className="input" value={c.user ?? ''} placeholder="ubuntu" onChange={(e) => set({ user: e.target.value.trim() })} /></label>
+          <label className="field"><span>{t('Usuário')}</span><input className="input" value={c.user ?? ''} placeholder={t('do ~/.ssh/config')} onChange={(e) => set({ user: e.target.value.trim() })} /></label>
           <label className="field"><span>{t('Porta')}</span><input className="input" type="number" value={c.port ?? 22} onChange={(e) => set({ port: Number(e.target.value) || 22 })} /></label>
         </div>
-        <label className="field"><span>{t('Host ou IP')}</span><input className="input" value={c.host ?? ''} placeholder={t('203.0.113.10 ou vps.exemplo.com')} onChange={(e) => set({ host: e.target.value.trim(), hostFingerprint: undefined })} /></label>
+        <label className="field"><span>{t('Host ou IP')}</span><input className="input" value={c.host ?? ''} placeholder={t('IP, endereço ou apelido do ~/.ssh/config')} onChange={(e) => set({ host: e.target.value.trim(), hostFingerprint: undefined })} /></label>
         <div className="row2">
           <label className="field"><span>{t('Autenticação')}</span>
             <Select value={c.auth ?? 'key'} onChange={(v) => set({ auth: v as Connection['auth'] })}
@@ -222,7 +250,7 @@ function SshCard(p: Props & { c: Connection }) {
               <button className="btn ghost" onClick={() => set({ hostFingerprint: undefined })} title={t('Use só se você reinstalou o servidor')}>{t('Esquecer')}</button></div></div>
         )}
         <div className="inline" style={{ marginTop: 4 }}>
-          <button className="btn primary" onClick={run} disabled={test?.busy || !c.host || !c.user}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Testar conexão')}</button>
+          <button className="btn primary" onClick={run} disabled={test?.busy || !c.host}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Testar conexão')}</button>
           {test && !test.busy && <span style={{ fontSize: 12.5, color: test.ok ? 'var(--ok)' : 'var(--err)', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
             {test.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}{test.msg}</span>}
         </div>

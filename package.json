@@ -1,7 +1,7 @@
 {
   "name": "volitt",
   "productName": "Volitt",
-  "version": "0.1.1",
+  "version": "0.1.5",
   "description": "Two AI coding agents side by side (Claude Code, Codex, Antigravity) in one desktop window, running on your own subscriptions through their official CLIs.",
   "keywords": [
     "ai",
@@ -67,6 +67,9 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "asarUnpack": [
+      "build/icon*"
+    ],
     "files": [
       "out/**",
       "build/icon*",

@@ -22,7 +22,12 @@ export interface Msg {
   peer?: string
   parts: Part[]
   ts: number
-  status?: 'streaming' | 'done' | 'error' | 'stopped'
+  /** Quando a resposta do agente terminou. O contexto compartilhado usa esse horário, porque o texto muda até o fim. */
+  doneAt?: number
+  /** queued = mensagem do usuário enviada enquanto o agente trabalhava; entra na próxima vez que ele receber algo. */
+  status?: 'streaming' | 'done' | 'error' | 'stopped' | 'queued'
+  /** Anexos de uma mensagem na fila (entregues junto com ela). */
+  files?: string[]
   error?: { message: string; kind?: string }
   meta?: { model?: string; input?: number; output?: number; costUSD?: number; durationMs?: number }
 }
@@ -32,6 +37,8 @@ export interface Pane extends PaneCfg {
   peerSeenAt?: number; memSeenAt?: number
   /** Troca de agente: o que o anterior fez neste lado, entregue na próxima mensagem ao novo. */
   handoff?: { from: string; summary?: string; recent: string; intro?: string }
+  /** Este lado já recebeu a apresentação do Volitt nesta sessão. */
+  introduced?: boolean
   /** Pasta própria deste lado (git worktree) e a branch dela; sem isso, usa a pasta da conversa. */
   cwd?: string; branch?: string
   /** Ocupação da janela de contexto na última resposta (tokens). */
