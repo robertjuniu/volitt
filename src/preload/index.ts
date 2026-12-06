@@ -39,11 +39,13 @@ const api = {
   scanImports: (): Promise<ImportScan> => ipcRenderer.invoke('import:scan'),
   importMessages: (source: ImportSource, id: string): Promise<ImportMsg[]> => ipcRenderer.invoke('import:messages', source, id),
   login: (c: Connection, a: AgentDef): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('agent:login', c, a),
-  async shell(c: Connection, cwd: string, command: string, timeoutSec: number, onOutput?: (t: string) => void): Promise<CmdResult> {
+  /** stopId: permite interromper o comando depois com stopShell(stopId). */
+  async shell(c: Connection, cwd: string, command: string, timeoutSec: number, onOutput?: (t: string) => void, stopId?: string): Promise<CmdResult> {
     const id = Math.random().toString(36).slice(2)
     if (onOutput) shellListeners.set(id, onOutput)
-    try { return await ipcRenderer.invoke('shell:run', c, cwd, command, timeoutSec, onOutput ? id : undefined) } finally { shellListeners.delete(id) }
+    try { return await ipcRenderer.invoke('shell:run', c, cwd, command, timeoutSec, onOutput ? id : undefined, stopId) } finally { shellListeners.delete(id) }
   },
+  stopShell: (stopId: string): Promise<void> => ipcRenderer.invoke('shell:stop', stopId),
   sshTest: (c: Connection): Promise<{ ok: boolean; info?: string; error?: string; fingerprint?: string }> => ipcRenderer.invoke('ssh:test', c),
   sshDirExists: (c: Connection, path: string): Promise<{ ok: boolean; path?: string; error?: string }> => ipcRenderer.invoke('ssh:dirExists', c, path),
   encrypt: (plain: string): Promise<string | null> => ipcRenderer.invoke('secret:encrypt', plain),

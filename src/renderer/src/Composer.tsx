@@ -227,7 +227,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
           {p.busy && <button className="send stop" onClick={p.onStop} aria-label={t('Parar (Esc)')} title={t('Parar (Esc)')}><Square size={13} fill="currentColor" /></button>}
           {(!p.busy || text.trim()) && (
             <button className="send" onClick={() => submit()} disabled={!text.trim()} aria-label={p.busy ? t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já') : t('Enviar (Enter)')}
-              title={p.busy ? t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já') : t('Enviar (Enter)')}>
+              title={p.busy ? (conv.target === 'team' ? t('Enviar para a coordenadora (entra no próximo passo dela)') : t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já')) : t('Enviar (Enter)')}>
               <SendArrow target={target} /></button>)}
         </div>
 

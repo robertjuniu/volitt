@@ -209,8 +209,14 @@ app.whenReady().then(() => {
   ipcMain.handle('import:messages', (_e, source: ImportConv['source'], id: string) => importMessages(source, String(id)))
   ipcMain.handle('agent:login', (_e, c: Connection, a: AgentDef) => openLoginTerminal(c, a).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message ?? e) })))
 
-  ipcMain.handle('shell:run', async (e, c: Connection, cwd: string, command: string, timeoutSec: number, streamId?: string) =>
-    runShell(c, cwd, command, Math.max(5, timeoutSec || 600) * 1000, streamId ? (t) => { if (!e.sender.isDestroyed()) e.sender.send('shell:output', streamId, t) } : undefined))
+  const shellKills = new Map<string, () => void>()
+  ipcMain.handle('shell:run', async (e, c: Connection, cwd: string, command: string, timeoutSec: number, streamId?: string, stopId?: string) => {
+    try {
+      return await runShell(c, cwd, command, Math.max(5, timeoutSec || 600) * 1000, streamId ? (t) => { if (!e.sender.isDestroyed()) e.sender.send('shell:output', streamId, t) } : undefined,
+        false, stopId ? (kill) => shellKills.set(stopId, kill) : undefined)
+    } finally { if (stopId) shellKills.delete(stopId) }
+  })
+  ipcMain.handle('shell:stop', (_e, stopId: string) => { shellKills.get(stopId)?.() })
 
   ipcMain.handle('ssh:test', async (_e, c: Connection) => {
     closeSsh(c.id)

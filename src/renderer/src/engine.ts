@@ -151,7 +151,9 @@ export function seenMarks(s: AppState, c: Conversation, idx: 0 | 1) {
 
 export interface SendOpts { modeOverride?: string; userText?: string; from?: Msg['from']; peer?: string; attachments?: string[]; silentUser?: boolean; modelOverride?: string
   /** Junta o que foi dito do outro lado e a memória do projeto (mensagens do usuário fora da Equipe). */
-  share?: boolean }
+  share?: boolean
+  /** Passo do próprio ciclo da Equipe: nunca entra na fila. */
+  team?: boolean }
 
 export function useEngine(stateRef: React.MutableRefObject<AppState | null>, update: (fn: (s: AppState) => AppState) => void) {
   const [runtime, setRuntime] = useState<Record<string, Runtime>>({})
@@ -160,6 +162,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   // Conversas com o ciclo da Equipe rodando: as mensagens na fila vão junto da próxima etapa, não num turno à parte.
   const teamActive = useRef(new Set<string>())
   const runIds = useRef<Record<string, string>>({})
+  // Teste do projeto rodando em cada conversa (id para o Parar conseguir interrompê-lo).
+  const shellRuns = useRef<Record<string, string>>({})
 
   const setRt = useCallback((k: string, r: Partial<Runtime> | null) =>
     setRuntime((rt) => { const n = { ...rt }; if (r === null) delete n[k]; else n[k] = { ...(rt[k] ?? { status: 'idle' }), ...r } as Runtime; return n }), [])
@@ -176,7 +180,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const connection = s.connections.find((c) => c.id === conv.connectionId)
     const k = paneKey(convId, idx)
     // Agente ocupado: a mensagem do usuário entra na fila e é entregue quando ele terminar o passo atual.
-    if (runIds.current[k] && (o.from ?? 'user') === 'user') {
+    // Equipe rodando: a mensagem também espera, mesmo com o lado parado entre etapas (teste, diff), para não rodar junto com o ciclo.
+    if ((runIds.current[k] || (teamActive.current.has(convId) && !o.team)) && (o.from ?? 'user') === 'user') {
       appendMsg(convId, idx, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], status: 'queued', files: o.attachments })
       return { ok: true, text: '' }
     }
@@ -259,7 +264,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
 
     const res = await api.run({
       runId, paneKey: k, connection, agent, cwd: pane.cwd ?? conv.path, prompt: full, ensureDir: conv.scratch,
-      model: o.modelOverride ?? modelId(s, agent.id, pane), effort: slugEfforts(s, agent.id, pane.model) ? undefined : pane.effort || undefined, mode: o.modeOverride ?? (pane.mode || undefined),
+      model: o.modelOverride ?? modelId(s, agent.id, pane), effort: slugEfforts(s, agent.id, pane.model) ? undefined : pane.effort || undefined, mode: (o.modeOverride ?? pane.mode) || undefined,
       sessionId: pane.sessionKey === sk ? pane.sessionId : undefined,
       attachments: o.attachments
     }, (ev) => {
@@ -319,8 +324,6 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     // Já estão na tela: vão sem repetir a mensagem do usuário.
     setTimeout(() => sendRef.current(convId, idx, waiting.map(textOf).join('\n\n'), { share: true, silentUser: true, attachments: waiting.flatMap((m) => m.files ?? []) }), 0)
   }
-  /** Lado que está trabalhando agora (para onde vai uma mensagem mandada à Equipe em andamento). */
-  const busySide = (convId: string): 0 | 1 | undefined => ([0, 1] as const).find((i) => runIds.current[paneKey(convId, i)])
 
   /** Cota informada por comando (Antigravity): relida depois de cada resposta. */
   const refreshUsage = (c: Connection, a: AgentDef) => api.fetchUsage(c, a).then((windows) => {
@@ -341,6 +344,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   const stop = useCallback((convId: string) => {
     cancelled.current.add(convId)
     for (const idx of [0, 1] as const) { const r = runIds.current[paneKey(convId, idx)]; if (r) api.stop(r) }
+    const sh = shellRuns.current[convId]; if (sh) api.stopShell(sh)
   }, [])
 
   const answer = useCallback((convId: string, idx: 0 | 1, msgId: string, part: Extract<Part, { k: 'perm' }>, allow: boolean) => {
@@ -359,7 +363,9 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const connection = s.connections.find((c) => c.id === conv.connectionId)!
     const k = paneKey(convId, idx)
     setRt(k, { status: 'tool' })
-    const r = await api.shell(connection, conv.path, profile.testCommand, profile.testTimeoutSec || 600)
+    const sid = uid(); shellRuns.current[convId] = sid
+    const r = await api.shell(connection, conv.panes[idx].cwd ?? conv.path, profile.testCommand, profile.testTimeoutSec || 600, undefined, sid)
+    if (shellRuns.current[convId] === sid) delete shellRuns.current[convId]
     setRt(k, { status: 'idle' })
     const ok = r.code === 0 && !r.timedOut
     appMsg(convId, idx, [{ k: 'check', ok, durationMs: r.durationMs,
@@ -371,13 +377,19 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   /** Fluxo em Equipe: coordenar → implementar → testar → revisar, com novas tentativas. */
   const runTeam = async (convId: string, goal: string, attachments?: string[]) => {
     teamActive.current.add(convId)
-    try { await runTeamLoop(convId, goal, attachments) } finally {
+    cancelled.current.delete(convId)
+    setTeam((t) => ({ ...t, [convId]: { phase: 'Coordenando', round: 0 } }))
+    try {
+      // Um lado ainda respondendo uma mensagem anterior: a Equipe começa quando ele terminar (Parar cancela a espera).
+      while (([0, 1] as const).some((i) => runIds.current[paneKey(convId, i)])) await new Promise((r) => setTimeout(r, 300))
+      if (cancelled.current.has(convId)) { setTeam((t) => { const n = { ...t }; delete n[convId]; return n }); return }
+      await runTeamLoop(convId, goal, attachments)
+    } finally {
       teamActive.current.delete(convId)
       for (const i of [0, 1] as const) flushQueued(convId, i)
     }
   }
   const runTeamLoop = async (convId: string, goal: string, attachments?: string[]) => {
-    cancelled.current.delete(convId)
     const s0 = stateRef.current!
     const conv0 = s0.conversations.find((c) => c.id === convId)!
     const profile = s0.profiles.find((p) => p.id === conv0.profileId)
@@ -385,7 +397,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const name = (i: 0 | 1) => s0.agents.find((a) => a.id === conv0.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
     const coordKind = s0.agents.find((a) => a.id === conv0.panes[ci].agentId)?.kind
     // Um escritor por pasta: a coordenadora trabalha sem poder editar.
-    const readOnly = coordKind === 'claude' ? 'dontAsk' : coordKind === 'codex' ? 'read-only' : undefined
+    const readOnly = coordKind === 'claude' ? 'dontAsk' : coordKind === 'codex' ? 'read-only' : coordKind === 'gemini' ? 'default'
+      : conv0.panes[ci].mode === 'volitt-bypass' ? '' : undefined
     const maxRounds = Math.max(1, profile?.maxRounds || 3)
     const ctx = [profile?.instructions && `Instruções do projeto:\n${profile.instructions}`, profile?.criteria && `Critério de conclusão:\n${profile.criteria}`].filter(Boolean).join('\n\n')
     const phase = (p: string, round = 0) => setTeam((t) => ({ ...t, [convId]: { phase: p, round } }))
@@ -395,6 +408,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     }
     const aborted = () => cancelled.current.has(convId)
     const failed = (r: RunResult, who: string) => r.stopped || aborted() ? t('Execução em equipe cancelada.') : `${t('Pausado: {who} não concluiu a etapa.', { who })} ${r.error ?? ''}`.trim()
+    /** Para o ciclo: cancelado pelo usuário vira aviso; falha de verdade, erro. */
+    const stopWith = (r: RunResult, who: string) => halt(failed(r, who), !(r.stopped || aborted()))
     // Os prompts da equipe são fixos em português (o app lê os blocos JSON); em inglês, pede as respostas em inglês.
     const inLang = getLang() === 'en' ? 'Write everything for the user and for the other AI in English.' : ''
 
@@ -407,8 +422,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
       `Objetivo do usuário:\n${goal}`, ctx, inLang,
       'Seja breve. Escreva para a implementadora só o necessário: numa tarefa simples, uma instrução curta basta; detalhe apenas tarefas grandes. Não repita o objetivo nem explique o processo. Termine com este bloco, em JSON válido:',
       '```handoff\n{"objetivo": "...", "instrucoes": ["..."], "criterios": ["como saber que terminou"]}\n```'
-    ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, userText: goal, attachments })
-    if (!plan.ok || aborted()) return halt(failed(plan, name(ci)))
+    ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, userText: goal, attachments, team: true })
+    if (!plan.ok || aborted()) return stopWith(plan, name(ci))
     let handoff = extractBlock(plan.text, 'handoff') ?? { objetivo: goal, instrucoes: [plan.text], criterios: [] }
 
     let corrections: string[] = []
@@ -422,15 +437,15 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
         'Execute direto: não crie plano, não peça confirmação e não faça perguntas. Se algo for ambíguo, escolha a opção mais razoável. Responda curto, só com o que a tarefa pede.',
         'Só se você alterou arquivos ou rodou comandos, acrescente no fim este bloco (o app o lê à parte; ele não conta como parte da resposta pedida):',
         '```report\n{"alteracoes": ["arquivo: o que mudou"], "testes": ["o que rodou e o resultado"], "pendencias": []}\n```'
-      ].filter(Boolean).join('\n\n'), { from: 'peer', peer: name(ci), userText: task })
-      if (!impl.ok || aborted()) return halt(failed(impl, name(ii)))
+      ].filter(Boolean).join('\n\n'), { from: 'peer', peer: name(ci), userText: task, team: true })
+      if (!impl.ok || aborted()) return stopWith(impl, name(ii))
       const report = extractBlock(impl.text, 'report')
 
       let check: CmdResult | undefined
       if (profile?.testCommand) {
         phase('Testando', round)
         check = await runCheck(convId, ii, profile)
-        if (aborted()) return halt(t('Execução em equipe cancelada.'))
+        if (aborted()) return halt(t('Execução em equipe cancelada.'), false)
       }
       const diff = await gitDiff(stateRef.current!, convId)
 
@@ -447,12 +462,12 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
         `Revise o trabalho da implementadora (${name(ii)}) para o objetivo:\n${handoff.objetivo ?? goal}`,
         `Critérios:\n${(handoff.criterios ?? []).map((c: string) => `- ${c}`).join('\n') || '(não definidos)'}`,
         evidence, inLang,
-        'As saídas de ferramentas acima foram capturadas pelo app direto do CLI da implementadora: valem como evidência real. Aprove quando o objetivo foi atendido. Peça correção só se o resultado estiver errado ou incompleto; formato, ausência de relatório ou texto a mais nunca são motivo. Seja breve: no máximo 3 frases antes do bloco. Termine com este bloco, em JSON válido:',
+        'As saídas de ferramentas acima foram capturadas pelo app direto do CLI da implementadora: valem como evidência real. Aprove quando o objetivo foi atendido. Peça correção só se o resultado estiver errado ou incompleto; formato, ausência de relatório ou texto a mais nunca são motivo. Seja breve: no máximo 3 frases antes do bloco. Em "decisao", escreva exatamente "aprovado" ou "corrigir", mesmo respondendo em outro idioma. Termine com este bloco, em JSON válido:',
         '```review\n{"decisao": "aprovado" ou "corrigir", "correcoes": ["..."], "evidencias": ["o que comprova a conclusão"]}\n```'
-      ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, from: 'peer', peer: name(ii), userText: report ? formatReport(report) : t('Resultado da implementação recebido.') })
-      if (!review.ok || aborted()) return halt(failed(review, name(ci)))
+      ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, from: 'peer', peer: name(ii), userText: report ? formatReport(report) : t('Resultado da implementação recebido.'), team: true })
+      if (!review.ok || aborted()) return stopWith(review, name(ci))
       const rv = extractBlock(review.text, 'review') ?? { decisao: /\bcorrigir\b/i.test(review.text) ? 'corrigir' : 'aprovado', correcoes: [], evidencias: [] }
-      const approved = String(rv.decisao).toLowerCase().startsWith('aprov') && (!check || (check.code === 0 && !check.timedOut))
+      const approved = /^(aprov|approv)/.test(String(rv.decisao).trim().toLowerCase()) && (!check || (check.code === 0 && !check.timedOut))
 
       if (approved) {
         const summary: Part = { k: 'summary', decision: t('Concluído na rodada {n}', { n: round }), items: [
@@ -472,7 +487,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     halt(t('Pausado: limite de {n} rodada(s) atingido sem aprovação. Revise os chats e envie novas instruções.', { n: maxRounds }))
   }
 
-  return { runtime, team, send, stop, answer, runTeam, runCheck, appMsg, busySide }
+  return { runtime, team, send, stop, answer, runTeam, runCheck, appMsg }
 }
 
 export function extractBlock(text: string, tag: string): any | null {

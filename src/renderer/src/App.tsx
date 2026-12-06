@@ -259,11 +259,12 @@ export default function App() {
   const send = (text: string, files: string[], now = false) => {
     if (!conv) return
     if (conv.target === 'team') {
-      // Equipe em andamento: a mensagem vai para quem está trabalhando (fila); parada, começa um ciclo novo.
-      if (teamRun) engine.send(conv.id, engine.busySide(conv.id) ?? conv.coordinator, text, { attachments: files, share: true })
+      // Equipe em andamento: a mensagem vai para a coordenadora e entra no próximo passo dela, sem parar ninguém.
+      if (teamRun) engine.send(conv.id, conv.coordinator, text, { attachments: files, share: true })
       else engine.runTeam(conv.id, text, files)
     } else engine.send(conv.id, conv.target, text, { attachments: files, share: true })
-    if (now && busy) engine.stop(conv.id)
+    // Ctrl+Enter interrompe só fora da Equipe: na Equipe a mensagem sempre espera o passo atual.
+    if (now && busy && conv.target !== 'team') engine.stop(conv.id)
   }
   const toggleTheme = () => update((s) => ({ ...s, settings: { ...s.settings, theme: resolved === 'dark' ? 'light' : 'dark' } }))
   const toggleSidebar = () => update((s) => ({ ...s, settings: { ...s.settings, sidebarOpen: !s.settings.sidebarOpen } }))

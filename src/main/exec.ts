@@ -242,7 +242,8 @@ export async function spawnProc(c: Connection, command: string, args: string[], 
 }
 
 /** Executa um comando de shell com tempo limite (testes do perfil, diagnóstico, git). */
-export async function runShell(c: Connection, cwd: string, command: string, timeoutMs: number, onOutput?: (t: string) => void, full = false): Promise<CmdResult> {
+/** onKill recebe a função que interrompe o comando (o Parar da Equipe usa no teste do projeto). */
+export async function runShell(c: Connection, cwd: string, command: string, timeoutMs: number, onOutput?: (t: string) => void, full = false, onKill?: (kill: () => void) => void): Promise<CmdResult> {
   const t0 = Date.now()
   let proc: Proc
   if (c.kind === 'ssh') proc = await spawnSsh(c, '', [], cwd, command)
@@ -254,7 +255,10 @@ export async function runShell(c: Connection, cwd: string, command: string, time
     child.stdout.setEncoding('utf8').on('data', (d) => { out += d; onOutput?.(d) })
     child.stderr.setEncoding('utf8').on('data', (d) => { err += d; onOutput?.(d) })
     let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; if (child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => child.kill()) }, timeoutMs)
+    // O shell abre o comando como filho: no Windows, só o taskkill /T derruba a árvore inteira.
+    const killTree = () => { if (isWin && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => child.kill()); else child.kill() }
+    onKill?.(killTree)
+    const timer = setTimeout(() => { timedOut = true; killTree() }, timeoutMs)
     const code = await new Promise<number | null>((res) => { child.on('error', (e) => { err += e.message; res(-1) }); child.on('close', res) })
     clearTimeout(timer)
     return { code, stdout: full ? out : tail(out), stderr: tail(err), timedOut, durationMs: Date.now() - t0 }
@@ -263,6 +267,7 @@ export async function runShell(c: Connection, cwd: string, command: string, time
   proc.onLine((l) => { out += l + '\n'; onOutput?.(l + '\n') })
   proc.onStderr((t) => { err += t; onOutput?.(t) })
   proc.end()
+  onKill?.(() => proc.kill())
   const timer = setTimeout(() => { timedOut = true; proc.kill() }, timeoutMs)
   const code = await proc.done
   clearTimeout(timer)
