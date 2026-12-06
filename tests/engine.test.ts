@@ -202,6 +202,24 @@ describe('shareContext', () => {
     assert.deepEqual(seenMarks(makeState({ profiles: [profile] }), c, 1), { peerSeenAt: 50, memSeenAt: 60 })
   })
 
+  test('seenMarks: aviso do app, tarefa da Equipe e resposta sem texto não avançam a marca, porque o shareContext não os entrega', () => {
+    const c = makeConv({ panes: [
+      makePane('claude', [
+        msg('agent', 'Ainda escrevendo', 20, { status: 'streaming' }),
+        msg('app', 'Modelo do CLI indisponível', 40),
+        msg('peer', 'Tarefa da coordenadora', 45),
+        msg('agent', '', 47, { doneAt: 48 })
+      ]),
+      makePane('codex', [], { peerSeenAt: 10 })
+    ] })
+    const marks = seenMarks(makeState(), c, 1)
+    assert.equal(marks.peerSeenAt, 10)
+    // A resposta que estava em andamento termina antes desses avisos: no envio seguinte ela ainda tem que chegar a B.
+    c.panes[0].messages[0] = { ...c.panes[0].messages[0], status: 'done', doneAt: 30 }
+    c.panes[1].peerSeenAt = marks.peerSeenAt
+    assert.match(shareContext(makeState(), c, 1), /Claude CLI: Ainda escrevendo/)
+  })
+
   test('nada novo do outro lado dá texto vazio; as falas do próprio lado nunca entram', () => {
     assert.equal(shareContext(makeState(), conv(20), 1), '')
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)

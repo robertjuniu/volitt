@@ -118,12 +118,15 @@ export function introText(s: AppState, c: Conversation, idx: 0 | 1) {
 const handoffText = (h: NonNullable<Pane['handoff']>) =>
   [h.intro ?? `Você assumiu este lado da conversa no lugar de ${h.from}.`, h.summary && `Resumo do que já foi feito aqui:\n${h.summary}`, h.recent && `Últimas mensagens antes da troca:\n${h.recent}`].filter(Boolean).join('\n\n')
 
+/** Fala do outro lado que o contexto compartilhado repassa: do usuário ou do agente, com texto. Avisos do app e tarefas da Equipe ficam de fora. */
+const isSharedMsg = (m: Msg) => (m.from === 'user' || m.from === 'agent') && !!textOf(m)
+
 /** O que este lado ainda não viu: falas do outro lado desde a última vez e resumos novos de outras conversas do mesmo projeto. */
 export function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
   const pane = c.panes[idx], other = c.panes[1 - idx]
   const oname = s.agents.find((a) => a.id === other.agentId)?.name ?? 'o outro agente'
   // Uma resposta que terminou depois do último envio deste lado entra de novo, já completa, mesmo tendo começado antes.
-  let peer = other.messages.filter((m) => (m.doneAt ?? m.ts) > (pane.peerSeenAt ?? 0) && (m.from === 'user' || m.from === 'agent') && textOf(m))
+  let peer = other.messages.filter((m) => (m.doneAt ?? m.ts) > (pane.peerSeenAt ?? 0) && isSharedMsg(m))
     .map((m) => (m.from === 'user' ? `Usuário para ${oname}: ${textOf(m)}` : `${oname}: ${textOf(m)}`)).join('\n\n')
   if (peer.length > 8000) peer = '…' + peer.slice(-8000)
   const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
@@ -138,13 +141,14 @@ export function shareContext(s: AppState, c: Conversation, idx: 0 | 1) {
  * Até onde vai o que o shareContext deste mesmo estado entregou: o horário mais recente entre as falas já terminadas
  * do outro lado e entre os resumos de outras conversas do projeto. Sai do estado, e não do relógio: o estado pode estar
  * atrasado (no App ele só é atualizado na renderização) e o outro lado pode terminar no mesmo milissegundo. Uma resposta
- * ainda em andamento nesse estado fica de fora e entra completa no envio seguinte.
+ * ainda em andamento nesse estado fica de fora e entra completa no envio seguinte. Só contam as falas que o shareContext
+ * repassa (isSharedMsg): um aviso do app que ele não entrega não pode empurrar a marca para depois dessa resposta.
  */
 export function seenMarks(s: AppState, c: Conversation, idx: 0 | 1) {
   const pane = c.panes[idx], other = c.panes[1 - idx]
   const prof = c.profileId ? s.profiles.find((p) => p.id === c.profileId) : undefined
   let peerSeenAt = pane.peerSeenAt ?? 0, memSeenAt = pane.memSeenAt ?? 0
-  for (const m of other.messages) if (m.status !== 'streaming') peerSeenAt = Math.max(peerSeenAt, m.doneAt ?? m.ts)
+  for (const m of other.messages) if (m.status !== 'streaming' && isSharedMsg(m)) peerSeenAt = Math.max(peerSeenAt, m.doneAt ?? m.ts)
   for (const m of prof?.memory ?? []) if (m.convId !== c.id) memSeenAt = Math.max(memSeenAt, m.updatedAt)
   return { peerSeenAt, memSeenAt }
 }
