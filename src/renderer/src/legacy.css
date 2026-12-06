@@ -293,6 +293,11 @@
   .act-dot { width: 6px; height: 6px; }
   .act-detail > span { color: var(--text-2); }
   .act-images img { border: 0; box-shadow: var(--bv-in); padding: 2px; }
+  .act-ghead { border-radius: 0; padding: 1px 3px; }
+  .act-ghead:hover { background: transparent; }
+  .act-group.open > .act-ghead .act-who { text-decoration: underline; }
+  .act-gbody { border-left: 1px dotted var(--sh) !important; margin-left: 9px; }
+  .act-event { border-radius: 0; border: 0; margin: 3px 1px; padding: 3px 5px; background: var(--face); box-shadow: var(--bv-out); }
   .pv-tabs, .preview-bar { padding: 4px 6px; gap: 2px; }
   .pv-tab > button:first-child, .pv-tab.on > button:first-child, .pv-tab:hover > button:first-child { color: var(--text); }
   .pv-tab .x { opacity: 1; color: var(--text-2); }
