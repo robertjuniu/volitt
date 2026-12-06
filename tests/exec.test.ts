@@ -2,9 +2,9 @@
 // Bugs conhecidos ficam como test(..., { todo: 'ID' }), escritos com o comportamento correto: hoje eles falham.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { localDir, resumeArgs, runCli, shq } from '../src/main/exec.ts'
 import type { AgentDef, Connection } from '../src/shared/types.ts'
@@ -60,10 +60,12 @@ describe('localDir', () => {
 })
 
 describe('runCli com .cmd numa pasta com espaço', { skip: process.platform !== 'win32' && 'só no Windows' }, () => {
-  /** .cmd falso que imprime em JSON os argumentos que recebeu, numa pasta temporária com espaço no nome. */
-  const fakeCmd = (t: { after: (fn: () => void) => void }) => {
-    const dir = mkdtempSync(join(tmpdir(), 'volitt exe01 '))
-    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  /** .cmd falso que imprime em JSON os argumentos que recebeu, numa pasta temporária com espaço no nome (ou na subpasta sub dela). */
+  const fakeCmd = (t: { after: (fn: () => void) => void }, sub = '') => {
+    const base = mkdtempSync(join(tmpdir(), 'volitt exe01 '))
+    t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 3 }))
+    const dir = join(base, sub)
+    mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'args.js'), 'process.stdout.write(JSON.stringify(process.argv.slice(2)))\n')
     const cmd = join(dir, 'fake.cmd')
     writeFileSync(cmd, `@"${process.execPath}" "%~dp0args.js" %*\r\n`)
@@ -95,5 +97,20 @@ describe('runCli com .cmd numa pasta com espaço', { skip: process.platform !== 
     const nl = await runCli(local, fake, ['a\r\necho X'], 20000)
     assert.notEqual(nl.code, 0)
     assert.doesNotMatch(nl.stdout, /X/)
+  })
+
+  test('%VAR% no caminho do .cmd não é expandido: roda o arquivo certo', async (t) => {
+    const cmd = fakeCmd(t, 'pasta %VOLITT_TESTE_X%')
+    // Se o cmd expandir %VOLITT_TESTE_X%, cai na pasta vizinha "pasta desvio", cujo .cmd imprime DESVIO.
+    const decoy = join(dirname(dirname(cmd)), 'pasta desvio')
+    mkdirSync(decoy)
+    writeFileSync(join(decoy, 'fake.cmd'), '@echo DESVIO\r\n')
+    const prev = process.env.VOLITT_TESTE_X
+    process.env.VOLITT_TESTE_X = 'desvio'
+    t.after(() => { if (prev === undefined) delete process.env.VOLITT_TESTE_X; else process.env.VOLITT_TESTE_X = prev })
+    const r = await runCli(local, { id: 'fake', name: 'Fake', kind: 'plain', command: cmd, args: [] }, ['a'], 20000)
+    assert.doesNotMatch(r.stdout, /DESVIO/, 'o cmd expandiu %VOLITT_TESTE_X% e rodou outro .cmd')
+    assert.equal(r.code, 0, r.stderr)
+    assert.deepEqual(JSON.parse(r.stdout), ['a'])
   })
 })

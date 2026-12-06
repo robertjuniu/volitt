@@ -68,14 +68,16 @@ export async function resolveLocal(cmd: string): Promise<string | null> {
 /**
  * Linha do cmd.exe para um .cmd/.bat: `""arquivo" "arg" …"`. Cada argumento vai entre aspas, para & | < > ^ não virarem comando.
  * " é dobrado (o cmd continua dentro das aspas e o programa final lê uma aspa literal); \ antes de aspas também é dobrado;
- * % vira %%cd:~,% (o pedaço %cd:~,% expande para vazio), para o cmd não trocar %VAR% pelo valor. Quebra de linha cortaria o comando.
+ * % vira %%cd:~,% (o pedaço %cd:~,% expande para vazio), para o cmd não trocar %VAR% pelo valor; vale também para o caminho do arquivo,
+ * que não tem aspas (o Windows não as aceita em nomes). Quebra de linha cortaria o comando.
  */
 function cmdLine(path: string, args: string[]): string {
+  const pct = (s: string) => s.replace(/%/g, '%%cd:~,%')
   const q = (a: string) => {
     if (/[\r\n\0]/.test(a)) throw new Error(t('Argumento inválido.'))
-    return `"${a.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, '$1$1').replace(/%/g, '%%cd:~,%')}"`
+    return `"${pct(a.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/, '$1$1'))}"`
   }
-  return `""${path}"${args.map((a) => ' ' + q(a)).join('')}"`
+  return `""${pct(path)}"${args.map((a) => ' ' + q(a)).join('')}"`
 }
 
 /** spawn sem shell. No Windows, .cmd/.bat (os CLIs do npm) só rodam pelo cmd.exe, então vão com a linha montada em cmdLine. */
