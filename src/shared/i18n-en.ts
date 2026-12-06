@@ -317,6 +317,8 @@ export const EN: Record<string, string> = {
   'Preencha o endereço': 'Fill in the address',
   'Host ou IP': 'Host or IP',
   '203.0.113.10 ou vps.exemplo.com': '203.0.113.10 or vps.example.com',
+  'IP, endereço ou apelido do ~/.ssh/config': 'IP, address or ~/.ssh/config alias',
+  'do ~/.ssh/config': 'from ~/.ssh/config',
   'Autenticação': 'Authentication',
   'Chave privada': 'Private key',
   'Agente SSH do Windows': 'Windows SSH agent',

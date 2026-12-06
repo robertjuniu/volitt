@@ -119,7 +119,41 @@ function decryptPassword(enc?: string): string | undefined {
   try { return safeStorage.decryptString(Buffer.from(enc, 'base64')) } catch { return undefined }
 }
 
-function sshConfig(c: Connection): ConnectConfig {
+/** Lê o ~/.ssh/config (o mesmo que o ssh do sistema, o Claude Code e o Codex usam). */
+const readSshConfig = () => { try { return readFileSync(join(homedir(), '.ssh', 'config'), 'utf8') } catch { return '' } }
+
+/**
+ * Campos do bloco `Host <apelido>` do ~/.ssh/config. Como no ssh, vale o primeiro valor de cada campo.
+ * shortcut: só apelidos exatos (sem curingas * ?, Match nem Include), quando alguém precisar, usar um parser completo.
+ */
+export function sshAlias(alias: string, text = readSshConfig()) {
+  const out: { host?: string; user?: string; port?: number; keyPath?: string } = {}
+  let on = false
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.trim().match(/^(\w+)\s*(?:=\s*|\s)\s*(.+)$/)
+    if (!m || raw.trim().startsWith('#')) continue
+    const k = m[1].toLowerCase(), v = m[2].trim().replace(/^"(.*)"$/, '$1')
+    if (k === 'host' || k === 'match') { on = k === 'host' && v.split(/\s+/).includes(alias); continue }
+    if (!on) continue
+    if (k === 'hostname') out.host ??= v
+    else if (k === 'user') out.user ??= v
+    else if (k === 'port') out.port ??= Number(v) || undefined
+    else if (k === 'identityfile') out.keyPath ??= v.replace(/^~(?=[\\/])/, homedir())
+  }
+  return out
+}
+
+/** Host digitado como apelido do ~/.ssh/config: completa endereço, usuário, porta e chave. O que foi preenchido no Volitt vale mais. */
+export function withSshAlias(c: Connection, text?: string): Connection {
+  const a = sshAlias(c.host ?? '', text)
+  if (!a.host && !a.user && !a.port && !a.keyPath) return c
+  const useKey = !!a.keyPath && !c.keyPath && c.auth !== 'password'
+  return { ...c, host: a.host ?? c.host, user: c.user || a.user, port: c.port && c.port !== 22 ? c.port : a.port ?? c.port,
+    ...(useKey ? { auth: 'key' as const, keyPath: a.keyPath } : {}) }
+}
+
+function sshConfig(conn: Connection): ConnectConfig {
+  const c = withSshAlias(conn)
   const cfg: ConnectConfig = {
     host: c.host, port: c.port || 22, username: c.user, readyTimeout: 20000, keepaliveInterval: 15000,
     hostVerifier: (key: Buffer) => {
@@ -279,12 +313,12 @@ export async function openTerminal(c: Connection, a: AgentDef, args: string[], c
   let line: string, dir = homedir()
   if (c.kind === 'ssh') {
     if (!/^[\w.\/~-]+$/.test(a.command)) throw new Error(t('Comando do agente inválido para SSH.'))
-    if (!/^[\w.:-]+$/.test(c.host ?? '') || !/^[\w.-]+$/.test(c.user ?? '')) throw new Error(t('Host ou usuário SSH inválido.'))
+    if (!/^[\w.:-]+$/.test(c.host ?? '') || !/^[\w.-]*$/.test(c.user ?? '')) throw new Error(t('Host ou usuário SSH inválido.'))
     if (c.keyPath?.includes('"')) throw new Error(t('Caminho da chave inválido.'))
     if (!/^[\w.\/~ -]*$/.test(cwd)) throw new Error(t('Pasta inválida.'))
     const key = c.auth === 'key' && c.keyPath ? ` -i "${c.keyPath.replace(/^~(?=[\\/])/, homedir())}"` : ''
     const cd = cwd && cwd !== '~' ? `cd ${cwd.replace(/ /g, '\\ ')} && ` : ''
-    line = `ssh -t${c.port && c.port !== 22 ? ` -p ${Number(c.port)}` : ''}${key} ${c.user}@${c.host} "bash -lc '${cd}${[a.command, ...args].join(' ')}'"`
+    line = `ssh -t${c.port && c.port !== 22 ? ` -p ${Number(c.port)}` : ''}${key} ${c.user ? c.user + '@' : ''}${c.host} "bash -lc '${cd}${[a.command, ...args].join(' ')}'"`
   } else {
     const path = await resolveLocal(a.command)
     if (!path) throw new Error(t('"{cmd}" não foi encontrado neste computador.', { cmd: a.command }))

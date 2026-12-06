@@ -197,10 +197,10 @@ function SshCard(p: Props & { c: Connection }) {
       <div style={{ marginTop: 12 }}>
         <div className="row3">
           <label className="field"><span>{t('Nome')}</span><input className="input" value={c.name} onChange={(e) => set({ name: e.target.value })} /></label>
-          <label className="field"><span>{t('Usuário')}</span><input className="input" value={c.user ?? ''} placeholder="ubuntu" onChange={(e) => set({ user: e.target.value.trim() })} /></label>
+          <label className="field"><span>{t('Usuário')}</span><input className="input" value={c.user ?? ''} placeholder={t('do ~/.ssh/config')} onChange={(e) => set({ user: e.target.value.trim() })} /></label>
           <label className="field"><span>{t('Porta')}</span><input className="input" type="number" value={c.port ?? 22} onChange={(e) => set({ port: Number(e.target.value) || 22 })} /></label>
         </div>
-        <label className="field"><span>{t('Host ou IP')}</span><input className="input" value={c.host ?? ''} placeholder={t('203.0.113.10 ou vps.exemplo.com')} onChange={(e) => set({ host: e.target.value.trim(), hostFingerprint: undefined })} /></label>
+        <label className="field"><span>{t('Host ou IP')}</span><input className="input" value={c.host ?? ''} placeholder={t('IP, endereço ou apelido do ~/.ssh/config')} onChange={(e) => set({ host: e.target.value.trim(), hostFingerprint: undefined })} /></label>
         <div className="row2">
           <label className="field"><span>{t('Autenticação')}</span>
             <Select value={c.auth ?? 'key'} onChange={(v) => set({ auth: v as Connection['auth'] })}
@@ -222,7 +222,7 @@ function SshCard(p: Props & { c: Connection }) {
               <button className="btn ghost" onClick={() => set({ hostFingerprint: undefined })} title={t('Use só se você reinstalou o servidor')}>{t('Esquecer')}</button></div></div>
         )}
         <div className="inline" style={{ marginTop: 4 }}>
-          <button className="btn primary" onClick={run} disabled={test?.busy || !c.host || !c.user}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Testar conexão')}</button>
+          <button className="btn primary" onClick={run} disabled={test?.busy || !c.host}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Testar conexão')}</button>
           {test && !test.busy && <span style={{ fontSize: 12.5, color: test.ok ? 'var(--ok)' : 'var(--err)', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
             {test.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}{test.msg}</span>}
         </div>
