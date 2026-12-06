@@ -67,6 +67,9 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "asarUnpack": [
+      "build/icon*"
+    ],
     "files": [
       "out/**",
       "build/icon*",

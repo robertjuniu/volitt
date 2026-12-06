@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, safeStorage, screen, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { spawn } from 'node:child_process'
 import type { AgentDef, Connection, ImportConv, RunRequest } from '../shared/types'
 import { setLang, systemLang, t, type Lang } from '../shared/i18n'
@@ -41,7 +41,8 @@ function saveBounds() {
 /** Ícone do estilo salvo: a janela já nasce com ele (a barra de tarefas guarda o primeiro ícone). */
 function skinIcon(skin?: string) {
   if (skin === undefined) try { skin = JSON.parse(readFileSync(dataFile(), 'utf8')).settings?.skin } catch { /* sem dados ainda */ }
-  return join(__dirname, '../../build', skin === 'legado' ? 'icon-legado.ico' : 'icon.ico')
+  // O Windows (barra de tarefas, atalhos) não lê arquivos dentro do app.asar: os ícones vão desempacotados (asarUnpack).
+  return join(__dirname, '../../build', skin === 'legado' ? 'icon-legado.ico' : 'icon.ico').replace('app.asar' + sep, 'app.asar.unpacked' + sep)
 }
 
 function createWindow() {
