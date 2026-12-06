@@ -518,6 +518,15 @@ export function formatReport(r: any) {
 const shellArg = (path: string, posix: boolean) =>
   posix ? `'${path.replace(/'/g, `'\\''`)}'` : /["%]/.test(path) ? undefined : `"${path}"`
 
+/** O runShell devolve só o fim de uma saída grande: '…\n' e os últimos 20000 caracteres (tail em exec.ts). */
+const CUT = '…\n'
+/** Um diff cortado assim começa no meio de um arquivo, sem o cabeçalho que diz qual é: esse trecho sai e um aviso entra no lugar. */
+function dropCutStart(out: string, what: string) {
+  if (!out.startsWith(CUT)) return out
+  const i = out.indexOf('\ndiff --git ')
+  return i < 0 ? `(${what}: grande demais, conteúdo omitido)\n` : `(${what}: grande demais, o início foi omitido)\n${out.slice(i + 1)}`
+}
+
 export async function gitDiff(s: AppState, convId: string): Promise<string> {
   const conv = s.conversations.find((c) => c.id === convId)!
   const connection = s.connections.find((c) => c.id === conv.connectionId)!
@@ -528,16 +537,18 @@ export async function gitDiff(s: AppState, convId: string): Promise<string> {
   if (stat.code !== 0) return ''
   // Arquivos novos não aparecem no git diff. O conteúdo deles vem do diff --no-index, sem git add: o índice do usuário fica como está.
   const others = await sh('git -c core.quotePath=false ls-files --others --exclude-standard')
-  const news = others.code === 0 ? others.stdout.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim()) : []
+  // Lista cortada no início: a primeira linha é '…' e a segunda, o pedaço de um nome.
+  const listCut = others.stdout.startsWith(CUT)
+  const news = others.code === 0 ? others.stdout.split('\n').slice(listCut ? 2 : 0).map((l) => l.replace(/\r$/, '')).filter((l) => l.trim()) : []
   if (!stat.stdout.trim() && !news.length) return ''
-  let diff = stat.stdout.trim() ? (await sh('git --no-pager diff')).stdout : ''
+  let diff = stat.stdout.trim() ? dropCutStart((await sh('git --no-pager diff')).stdout, 'diff dos arquivos rastreados') : ''
   const posix = connection.kind === 'ssh' || api.platform !== 'win32'
   for (const f of news.slice(0, 10)) {
     if (diff.length >= 6000) break
     // Nome entre aspas na saída do git tem caractere de controle, aspas ou barra invertida: fica só na lista.
     const arg = f.startsWith('"') ? undefined : shellArg(f, posix)
-    if (arg) diff += (diff && !diff.endsWith('\n') ? '\n' : '') + (await sh(`git --no-pager diff --no-index -- /dev/null ${arg}`)).stdout
+    if (arg) diff += (diff && !diff.endsWith('\n') ? '\n' : '') + dropCutStart((await sh(`git --no-pager diff --no-index -- /dev/null ${arg}`)).stdout, `arquivo novo ${f}`)
   }
-  const listed = news.length ? `Arquivos novos, fora do git:\n${news.slice(0, 50).map((f) => ` ${f}`).join('\n')}${news.length > 50 ? `\n (… e mais ${news.length - 50})` : ''}` : ''
+  const listed = news.length ? `Arquivos novos, fora do git:\n${listCut ? ' (… lista cortada no início)\n' : ''}${news.slice(0, 50).map((f) => ` ${f}`).join('\n')}${news.length > 50 ? `\n (… e mais ${news.length - 50})` : ''}` : ''
   return `${[stat.stdout.trim(), listed].filter(Boolean).join('\n')}\n\n${diff.slice(0, 6000)}`
 }

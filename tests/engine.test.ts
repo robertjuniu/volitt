@@ -260,6 +260,22 @@ describe('gitDiff', () => {
     assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
   })
 
+  // Revisão do Copilot no PR 3: o runShell devolve só '…\n' e o fim de uma saída grande, sem o cabeçalho do arquivo.
+  test('arquivo novo grande demais: o trecho cortado não entra como conteúdo, só o aviso com o nome', async () => {
+    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? '…\npedaço-de-nome.txt\ngrande.txt\n'
+      : command.includes('--no-index') ? '…\n+linha do meio do arquivo\n+outra\n' : ''))
+    const out = await gitDiff(state(), 'c1')
+    assert.equal(out, 'Arquivos novos, fora do git:\n (… lista cortada no início)\n grande.txt\n\n(arquivo novo grande.txt: grande demais, conteúdo omitido)\n')
+    assert.deepEqual(callsTo('shell').map((a) => a[2]).filter((c) => c.includes('--no-index')), ['git --no-pager diff --no-index -- /dev/null ' + (process.platform === 'win32' ? '"grande.txt"' : "'grande.txt'")])
+  })
+
+  test('diff dos rastreados cortado no início: começa no próximo arquivo inteiro, com aviso', async () => {
+    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' a.ts | 900 +\n b.ts | 1 +\n' : command === LS_NEW ? ''
+      : '…\n+meio de a.ts\n+fim de a.ts\ndiff --git a/b.ts b/b.ts\n+b\n'))
+    assert.equal(await gitDiff(state(), 'c1'),
+      'a.ts | 900 +\n b.ts | 1 +\n\n(diff dos arquivos rastreados: grande demais, o início foi omitido)\ndiff --git a/b.ts b/b.ts\n+b\n')
+  })
+
   test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
     respond('shell', async () => result(''))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 0, panes: [makePane('claude'), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
