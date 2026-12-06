@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, test } from 'node:test'
 import { createParser } from '../src/main/adapters.ts'
 import {
-  applyEvent, conversationText, extractBlock, formatHandoff, formatReport, formatTools, gitDiff, modelId, shareContext, sideText, stripBlocks
+  applyEvent, conversationText, extractBlock, formatHandoff, formatReport, formatTools, gitDiff, modelId, seenMarks, shareContext, sideText, stripBlocks
 } from '../src/renderer/src/engine.ts'
 import type { Msg } from '../src/renderer/src/state.ts'
 import type { AgentEvent, CmdResult, RunResult } from '../src/shared/types.ts'
@@ -187,6 +187,21 @@ describe('shareContext', () => {
     assert.equal(shareContext(makeState(), c, 1), '')
   })
 
+  test('seenMarks: só o que já tinha terminado no estado conta como visto, sem voltar atrás', () => {
+    const profile = makeProfile({ memory: [
+      { convId: 'c1', title: 'Esta', summary: 'x', updatedAt: 90 },
+      { convId: 'c2', title: 'Outra', summary: 'y', updatedAt: 40 }
+    ] })
+    const c = makeConv({ profileId: 'p1', panes: [
+      makePane('claude', [msg('user', 'Pergunta', 10), msg('agent', 'Curta', 12, { doneAt: 30 }), msg('agent', 'Ainda escrevendo', 35, { status: 'streaming' })]),
+      makePane('codex', [], { peerSeenAt: 5, memSeenAt: 1 })
+    ] })
+    assert.deepEqual(seenMarks(makeState({ profiles: [profile] }), c, 1), { peerSeenAt: 30, memSeenAt: 40 })
+    c.panes[1].peerSeenAt = 50
+    c.panes[1].memSeenAt = 60
+    assert.deepEqual(seenMarks(makeState({ profiles: [profile] }), c, 1), { peerSeenAt: 50, memSeenAt: 60 })
+  })
+
   test('nada novo do outro lado dá texto vazio; as falas do próprio lado nunca entram', () => {
     assert.equal(shareContext(makeState(), conv(20), 1), '')
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)
@@ -243,6 +258,22 @@ describe('gitDiff', () => {
     const commands = callsTo('shell').map((a) => a[2])
     assert.deepEqual(commands, ['git --no-pager diff --stat', LS_NEW, "git --no-pager diff --no-index -- /dev/null 'it'\\''s.ts'"])
     assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
+  })
+
+  // Revisão do Copilot no PR 3: o runShell devolve só '…\n' e o fim de uma saída grande, sem o cabeçalho do arquivo.
+  test('arquivo novo grande demais: o trecho cortado não entra como conteúdo, só o aviso com o nome', async () => {
+    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? '…\npedaço-de-nome.txt\ngrande.txt\n'
+      : command.includes('--no-index') ? '…\n+linha do meio do arquivo\n+outra\n' : ''))
+    const out = await gitDiff(state(), 'c1')
+    assert.equal(out, 'Arquivos novos, fora do git:\n (… lista cortada no início)\n grande.txt\n\n(arquivo novo grande.txt: grande demais, conteúdo omitido)\n')
+    assert.deepEqual(callsTo('shell').map((a) => a[2]).filter((c) => c.includes('--no-index')), ['git --no-pager diff --no-index -- /dev/null ' + (process.platform === 'win32' ? '"grande.txt"' : "'grande.txt'")])
+  })
+
+  test('diff dos rastreados cortado no início: começa no próximo arquivo inteiro, com aviso', async () => {
+    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' a.ts | 900 +\n b.ts | 1 +\n' : command === LS_NEW ? ''
+      : '…\n+meio de a.ts\n+fim de a.ts\ndiff --git a/b.ts b/b.ts\n+b\n'))
+    assert.equal(await gitDiff(state(), 'c1'),
+      'a.ts | 900 +\n b.ts | 1 +\n\n(diff dos arquivos rastreados: grande demais, o início foi omitido)\ndiff --git a/b.ts b/b.ts\n+b\n')
   })
 
   test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
@@ -460,6 +491,60 @@ describe('send com contexto compartilhado', () => {
     assert.equal(r.ok, true)
     assert.equal(callsTo('run').length, 3)
     assert.match(lastPrompt(), /\nClaude CLI: Resposta final de A\n/)
-    assert.equal(state().conversations[0].panes[1].peerSeenAt, 2000)
+    assert.ok(state().conversations[0].panes[1].peerSeenAt)
+    clock = 3000
+    await engine.send(conv.id, 1, 'Outra para B', { share: true })
+    assert.doesNotMatch(lastPrompt(), /Resposta final de A/)
+  })
+
+  /** A responde em duas partes; finishA entrega o fim e encerra a execução de A. */
+  const slowA = () => {
+    const ctl = { finishA: () => {} }
+    respond('run', (req, onEvent) => {
+      if (!req.paneKey.endsWith(':0')) return Promise.resolve<RunResult>({ ok: true, text: 'ok' })
+      onEvent({ t: 'text', delta: 'Rascunho de A' })
+      return new Promise<RunResult>((res) => {
+        ctl.finishA = () => { onEvent({ t: 'text', delta: ' e resposta final de A' }); res({ ok: true, text: 'Rascunho de A e resposta final de A' }) }
+      })
+    })
+    return ctl
+  }
+
+  // Revisão do Copilot no PR 3: A termina no mesmo milissegundo em que B envia, mas B monta o prompt antes.
+  test('A termina no mesmo milissegundo em que B envia: o envio seguinte de B leva a resposta final de A', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    const ctl = slowA()
+    const { conv, engine } = setup()
+    const a = engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    clock = 2000
+    ctl.finishA()
+    // O fim de A só é aplicado depois que B monta o prompt (o resto do send de A roda numa microtask).
+    const b = engine.send(conv.id, 1, 'Primeira para B', { share: true })
+    await Promise.all([a, b])
+    clock = 3000
+    await engine.send(conv.id, 1, 'Segunda para B', { share: true })
+    assert.match(lastPrompt(), /resposta final de A/)
+  })
+
+  // No App, stateRef.current só recebe o estado novo na renderização: um envio logo depois do fim de A lê A ainda em andamento.
+  test('B envia com um estado atrasado, em que A ainda responde: o envio seguinte de B leva a resposta final de A', async (t) => {
+    let clock = 1000
+    t.mock.method(Date, 'now', () => clock)
+    const ctl = slowA()
+    const conv = makeConv({ title: 'Nova conversa' })
+    const { engine, render } = mountEngine(makeState({ conversations: [conv] }), { manualRender: true })
+    const a = engine.send(conv.id, 0, 'Pergunta para A', { share: true })
+    render()
+    clock = 2000
+    ctl.finishA()
+    await a
+    // A terminou em 2000, mas a tela ainda não renderizou: B, em 3000, ainda vê A respondendo.
+    clock = 3000
+    await engine.send(conv.id, 1, 'Primeira para B', { share: true })
+    render()
+    clock = 4000
+    await engine.send(conv.id, 1, 'Segunda para B', { share: true })
+    assert.match(lastPrompt(), /resposta final de A/)
   })
 })
