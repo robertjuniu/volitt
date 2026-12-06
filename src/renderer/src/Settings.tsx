@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, Download, Puzzle, UserRound, KeyRound, CheckCircle2, FolderOpen, History, Keyboard, Loader2, Monitor, Palette, Plug, Plus, RefreshCw, Server, Settings as Gear, Trash2, X, XCircle } from 'lucide-react'
+import { AlertCircle, Bot, Download, Puzzle, Cog, KeyRound, CheckCircle2, FolderOpen, History, Keyboard, Loader2, Monitor, Palette, Plug, Plus, RefreshCw, Server, Settings as Gear, Trash2, X, XCircle } from 'lucide-react'
 import { getLang, t } from '../../shared/i18n'
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import type { AdapterKind, AgentDef, Connection } from '../../shared/types'
@@ -7,10 +7,10 @@ import {
 } from './state'
 import { Extensions } from './Extensions'
 import { ImportTab } from './Import'
-import { Avatar, Glyph, Select, fmtAgo } from './ui'
+import { Glyph, Select, fmtAgo } from './ui'
 import { useUpdate } from './update'
 
-export type SettingsTab = 'perfil' | 'aparencia' | 'conexoes' | 'agentes' | 'extensoes' | 'importar' | 'historico' | 'atalhos'
+export type SettingsTab = 'geral' | 'aparencia' | 'conexoes' | 'agentes' | 'extensoes' | 'importar' | 'historico' | 'atalhos'
 
 interface Props {
   state: AppState
@@ -24,7 +24,7 @@ interface Props {
 }
 
 const TABS: { id: SettingsTab; label: string; icon: ReactNode }[] = [
-  { id: 'perfil', label: 'Perfil', icon: <UserRound size={15} /> },
+  { id: 'geral', label: 'Geral', icon: <Cog size={15} /> },
   { id: 'aparencia', label: 'Aparência', icon: <Palette size={15} /> },
   { id: 'conexoes', label: 'Conexões', icon: <Plug size={15} /> },
   { id: 'agentes', label: 'Agentes (CLIs)', icon: <Bot size={15} /> },
@@ -48,7 +48,7 @@ export function SettingsModal(p: Props) {
             <button className="icon-btn" onClick={p.onClose} aria-label={t('Fechar')} autoFocus><X size={17} /></button>
           </div>
           <div className="modal-content" key={p.tab}>
-            {p.tab === 'perfil' && <ProfileTab {...p} />}
+            {p.tab === 'geral' && <Updates />}
             {p.tab === 'aparencia' && <Appearance {...p} />}
             {p.tab === 'extensoes' && <Extensions state={p.state} detections={p.detections} />}
             {p.tab === 'importar' && <ImportTab state={p.state} update={p.update} />}
@@ -64,24 +64,6 @@ export function SettingsModal(p: Props) {
 }
 
 const setSettings = (p: Props, patch: Partial<S>) => p.update((s) => ({ ...s, settings: { ...s.settings, ...patch } }))
-
-function ProfileTab(p: Props) {
-  const st = p.state.settings
-  return (
-    <div className="section profile-tab">
-      <button className="avatar-pick" onClick={async () => { const a = await api.pickAvatar(); if (a) setSettings(p, { userAvatar: a }) }} title={t('Trocar foto')}>
-        <Avatar src={st.userAvatar} name={st.userName} size={72} />
-      </button>
-      <div className="profile-fields">
-        <input className="input title-input" value={st.userName} placeholder={t('Seu nome')} onChange={(e) => setSettings(p, { userName: e.target.value })} />
-        <div className="inline">
-          <button className="btn" onClick={async () => { const a = await api.pickAvatar(); if (a) setSettings(p, { userAvatar: a }) }}>{t('Trocar foto')}</button>
-          {st.userAvatar && <button className="btn ghost" onClick={() => setSettings(p, { userAvatar: '' })}>{t('Remover')}</button>}
-        </div>
-      </div>
-    </div>
-  )
-}
 
 function Appearance(p: Props) {
   const st = p.state.settings
@@ -147,7 +129,6 @@ function Appearance(p: Props) {
           {t('Iniciar com o Windows')}
         </label>
       </div>
-      <Updates />
     </>
   )
 }

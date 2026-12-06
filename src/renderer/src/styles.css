@@ -643,10 +643,6 @@ body.resizing .sidebar, body.resizing .activity { transition: none; }
 /* Perfil */
 .avatar { border-radius: 50%; object-fit: cover; flex: none; display: inline-block; }
 .avatar.empty { display: inline-grid; place-items: center; background: var(--active); color: var(--text-2); font-weight: 600; flex: none; padding: 0; animation: none; }
-.profile-tab { display: flex; align-items: center; gap: 18px; }
-.avatar-pick { border-radius: 50%; transition: filter var(--t-fast), transform var(--t-fast); }
-.avatar-pick:hover { filter: brightness(1.08); transform: scale(1.03); }
-.profile-fields { flex: 1; display: grid; gap: 10px; }
 .me-btn .me-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-greet { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; font-family: var(--display); font-weight: 520; font-size: 24px; letter-spacing: -.02em; color: var(--text); animation: rise var(--t-slow) var(--ease) backwards; }
 .pop.slash .arg { color: var(--faint); font-weight: 400; }

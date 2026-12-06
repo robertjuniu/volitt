@@ -368,7 +368,7 @@ export default function App() {
         onMove={(id, profileId) => update((s) => ({ ...mapConv(s, id, (c) => ({ ...c, profileId })), profiles: s.profiles.map((p) => ({ ...p, memory: p.memory?.filter((m) => m.convId !== id) })) }))}
         onDelete={(id) => { engine.stop(id); update((s) => ({ ...s, conversations: s.conversations.filter((c) => c.id !== id), activeId: s.activeId === id ? undefined : s.activeId, profiles: s.profiles.map((p) => ({ ...p, memory: p.memory?.filter((m) => m.convId !== id) })) })); toast('Conversa excluída.') }}
         onArchive={(id, archived) => { update((s) => ({ ...mapConv(s, id, (c) => ({ ...c, archived })), activeId: archived && s.activeId === id ? undefined : s.activeId })); toast(archived ? t('Conversa arquivada.') : t('Conversa restaurada.')) }}
-        onSettings={() => setSettings('perfil')} onToggle={toggleSidebar} onTheme={toggleTheme}
+        onSettings={() => setSettings('geral')} onToggle={toggleSidebar} onTheme={toggleTheme}
         width={state.settings.sidebarWidth} onResizeStart={(e) => dragWidth(e, 'sidebarWidth', 1, 220, 480)} />
 
       <main className="main">

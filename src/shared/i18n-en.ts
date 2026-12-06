@@ -329,6 +329,7 @@ export const EN: Record<string, string> = {
   'Atualização pronta para instalar.': 'Update ready to install.',
   'Não deu para procurar: {error}': 'Could not check: {error}',
   'Atualizações': 'Updates',
+  'Geral': 'General',
   'Versão instalada: {v}': 'Installed version: {v}',
   'Atualizar e reiniciar': 'Update and restart',
   'Procurar atualizações': 'Check for updates',
