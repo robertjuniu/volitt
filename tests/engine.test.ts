@@ -1,17 +1,19 @@
 // Caracteriza o engine da interface: protocolo da Equipe, contexto compartilhado, diff do git e aplicação de eventos.
 // Bugs conhecidos ficam como test(..., { todo: 'ID' }), escritos com o comportamento correto: hoje eles falham.
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { beforeEach, describe, test } from 'node:test'
 import { createParser } from '../src/main/adapters.ts'
+import { collectDiff } from '../src/main/gitdiff.ts'
 import {
   applyEvent, conversationText, extractBlock, formatHandoff, formatReport, formatTools, gitDiff, modelId, seenMarks, shareContext, sideText, stripBlocks
 } from '../src/renderer/src/engine.ts'
 import type { Msg } from '../src/renderer/src/state.ts'
-import type { AgentEvent, CmdResult, RunResult } from '../src/shared/types.ts'
+import type { AgentEvent, RunResult } from '../src/shared/types.ts'
 import { makeConv, makePane, makeProfile, makeState, msg } from './support/builders.ts'
 import { mountEngine } from './support/engine-harness.ts'
 import { callsTo, resetApi, respond } from './support/window.ts'
@@ -245,106 +247,75 @@ describe('shareContext', () => {
 })
 
 describe('gitDiff', () => {
-  const result = (stdout: string, code = 0): CmdResult => ({ code, stdout, stderr: '', timedOut: false, durationMs: 1 })
+  // O texto do diff é montado no processo principal (tests/gitdiff.test.ts); o renderer só escolhe a pasta e a conexão.
   const state = () => makeState({ conversations: [makeConv({ path: 'C:/projeto' })] })
 
-  const LS_NEW = 'git -c core.quotePath=false ls-files --others --exclude-standard'
+  test('pede o diff ao processo principal, com a conexão e a pasta da conversa', async () => {
+    respond('gitDiff', async () => ({ ok: true, text: 'soma.ts | 2 +-\n\n+a', stat: 'soma.ts | 2 +-', paths: ['soma.ts'] }))
+    assert.equal(await gitDiff(state(), 'c1'), 'soma.ts | 2 +-\n\n+a')
+    assert.deepEqual(callsTo('gitDiff').map(([c, cwd]) => [c.id, cwd]), [['local', 'C:/projeto']])
+  })
 
-  test('stat vazio e nada fora do git dá texto vazio e não pede o diff completo', async () => {
-    respond('shell', async () => result('  \n'))
+  test('git com erro ou sem resposta dá texto vazio', async () => {
+    respond('gitDiff', async () => ({ ok: false, text: '', stat: '', paths: [] }))
     assert.equal(await gitDiff(state(), 'c1'), '')
-    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]),
-      [['local', 'C:/projeto', 'git --no-pager diff --stat', 20], ['local', 'C:/projeto', LS_NEW, 20]])
-  })
-
-  test('git com erro dá texto vazio', async () => {
-    respond('shell', async () => result('fatal: not a git repository', 128))
+    respond('gitDiff', async () => { throw new Error('ipc_refused:payload') })
     assert.equal(await gitDiff(state(), 'c1'), '')
-  })
-
-  test('junta o stat e o diff, cortando o diff em 6000 caracteres', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : command === LS_NEW ? '' : 'd'.repeat(7000)))
-    assert.equal(await gitDiff(state(), 'c1'), `soma.ts | 2 +-\n 1 file changed\n\n${'d'.repeat(6000)}`)
-    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', LS_NEW, 'git --no-pager diff'])
-  })
-
-  test('arquivo novo no SSH: nome com aspas simples vai escapado para o sh e nada passa por git add', async () => {
-    const ssh = { id: 'vps', name: 'VPS', kind: 'ssh' as const }
-    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? "it's.ts\n" : command.includes('--no-index') ? '+novo\n' : ''))
-    const s = makeState({ connections: [ssh], conversations: [makeConv({ connectionId: 'vps', path: '/srv/app' })] })
-    assert.equal(await gitDiff(s, 'c1'), "Arquivos novos, fora do git:\n it's.ts\n\n+novo\n")
-    const commands = callsTo('shell').map((a) => a[2])
-    assert.deepEqual(commands, ['git --no-pager diff --stat', LS_NEW, "git --no-pager diff --no-index -- /dev/null 'it'\\''s.ts'"])
-    assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
-  })
-
-  // Revisão do Copilot no PR 3: o runShell devolve só '…\n' e o fim de uma saída grande, sem o cabeçalho do arquivo.
-  test('arquivo novo grande demais: o trecho cortado não entra como conteúdo, só o aviso com o nome', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? '…\npedaço-de-nome.txt\ngrande.txt\n'
-      : command.includes('--no-index') ? '…\n+linha do meio do arquivo\n+outra\n' : ''))
-    const out = await gitDiff(state(), 'c1')
-    assert.equal(out, 'Arquivos novos, fora do git:\n (… lista cortada no início)\n grande.txt\n\n(arquivo novo grande.txt: grande demais, conteúdo omitido)\n')
-    assert.deepEqual(callsTo('shell').map((a) => a[2]).filter((c) => c.includes('--no-index')), ['git --no-pager diff --no-index -- /dev/null ' + (process.platform === 'win32' ? '"grande.txt"' : "'grande.txt'")])
-  })
-
-  test('diff dos rastreados cortado no início: começa no próximo arquivo inteiro, com aviso', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' a.ts | 900 +\n b.ts | 1 +\n' : command === LS_NEW ? ''
-      : '…\n+meio de a.ts\n+fim de a.ts\ndiff --git a/b.ts b/b.ts\n+b\n'))
-    assert.equal(await gitDiff(state(), 'c1'),
-      'a.ts | 900 +\n b.ts | 1 +\n\n(diff dos arquivos rastreados: grande demais, o início foi omitido)\ndiff --git a/b.ts b/b.ts\n+b\n')
   })
 
   test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
-    respond('shell', async () => result(''))
+    respond('gitDiff', async () => ({ ok: true, text: '', stat: '', paths: [] }))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 0, panes: [makePane('claude'), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex', 'C:/projeto-wt/codex'])
+    assert.deepEqual(callsTo('gitDiff').map((a) => a[1]), ['C:/projeto-wt/codex'])
   })
 
   test('com a coordenação no lado B, a pasta própria do lado A é a do diff', async () => {
-    respond('shell', async () => result(''))
+    respond('gitDiff', async () => ({ ok: true, text: '', stat: '', paths: [] }))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 1, panes: [makePane('claude', [], { cwd: 'C:/projeto-wt/claude' }), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/claude', 'C:/projeto-wt/claude'])
+    assert.deepEqual(callsTo('gitDiff').map((a) => a[1]), ['C:/projeto-wt/claude'])
   })
 })
 
-describe('gitDiff com git de verdade', () => {
-  /** Repositório temporário com um commit; api.shell roda o comando de verdade na pasta pedida. */
-  const repo = (t: { after: (fn: () => void) => void }) => {
+describe('gitDiff no git real (clone raso, sem commit)', () => {
+  /**
+   * Clone raso deste repositório: histórico que já existe, nenhum commit criado (o handoff filtra os casos que
+   * criavam commit). O diff roda o git real no processo principal (collectDiff).
+   */
+  const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  const repo = (t: { after: (fn: () => void) => void; skip: (why?: string) => void }) => {
     const dir = mkdtempSync(join(tmpdir(), 'volitt-git-'))
     t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Volitt Teste', '-c', 'user.email=teste@example.invalid',
-      '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: dir, stdio: 'pipe' })
-    git('init', '-q')
-    writeFileSync(join(dir, 'soma.ts'), 'export const soma = (a, b) => a + b\n')
-    git('add', '.')
-    git('commit', '-qm', 'base')
-    respond('shell', async (_c, cwd, command) => {
-      const r = spawnSync(command, { cwd, shell: true, encoding: 'utf8' })
-      return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, durationMs: 0 }
-    })
+    try {
+      execFileSync('git', ['clone', '-q', '--depth', '1', '--no-tags', '--config', 'core.autocrlf=false', pathToFileURL(repoRoot).href, dir], { stdio: 'pipe' })
+    } catch { return null }
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' })
+    respond('gitDiff', (c, cwd) => collectDiff(c, cwd))
     return { dir, git, state: makeState({ conversations: [makeConv({ path: dir })] }) }
   }
 
   test('arquivo rastreado alterado aparece no stat e no diff', async (t) => {
-    const { dir, state } = repo(t)
-    writeFileSync(join(dir, 'soma.ts'), 'export const soma = (a: number, b: number) => a + b\n')
-    const out = await gitDiff(state, 'c1')
-    assert.match(out, /^soma\.ts \| 2 \+-/)
-    assert.match(out, /^\+export const soma = \(a: number, b: number\) => a \+ b$/m)
+    const r = repo(t)
+    if (!r) return t.skip('clone indisponível')
+    writeFileSync(join(r.dir, '.gitignore'), readFileSync(join(r.dir, '.gitignore'), 'utf8') + 'linha-nova-da-tarefa/\n')
+    const out = await gitDiff(r.state, 'c1')
+    assert.match(out, /^\.gitignore \| 1 \+$/m)
+    assert.match(out, /^\+linha-nova-da-tarefa\/$/m)
   })
 
   test('arquivo novo, ainda fora do git, entra no diff sem mexer no índice', async (t) => {
-    const { dir, git, state } = repo(t)
-    writeFileSync(join(dir, 'novo.ts'), 'export const novo = 1\n')
-    writeFileSync(join(dir, '.gitignore'), '*.log\n')
-    writeFileSync(join(dir, 'ignorado.log'), 'não entra\n')
-    const out = await gitDiff(state, 'c1')
+    const r = repo(t)
+    if (!r) return t.skip('clone indisponível')
+    const index = r.git('ls-files', '--stage')
+    writeFileSync(join(r.dir, 'novo.ts'), 'export const novo = 1\n')
+    writeFileSync(join(r.dir, 'ignorado.log'), 'não entra\n')
+    const out = await gitDiff(r.state, 'c1')
     assert.match(out, /novo\.ts/)
     assert.match(out, /^\+export const novo = 1$/m)
     assert.doesNotMatch(out, /ignorado|não entra/)
-    assert.equal(git('status', '--porcelain').toString(), '?? .gitignore\n?? novo.ts\n')
+    assert.equal(r.git('status', '--porcelain'), '?? novo.ts\n')
+    assert.equal(r.git('ls-files', '--stage'), index, 'o índice fica como estava')
   })
 })
 

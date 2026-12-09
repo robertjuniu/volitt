@@ -1,4 +1,4 @@
-import { GitBranch, Minimize2, SquareTerminal, AlertTriangle, ArrowRightLeft, Ban, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Info, KeyRound, Loader2, ShieldCheck, ShieldQuestion, ShieldX, Terminal, X, XCircle } from 'lucide-react'
+import { GitBranch, Minimize2, SquareTerminal, AlertTriangle, ArrowRightLeft, Ban, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Info, KeyRound, Loader2, ShieldCheck, ShieldQuestion, ShieldX, Terminal, TimerOff, X, XCircle } from 'lucide-react'
 import { t } from '../../shared/i18n'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { EFFORT_LABEL, modelLabel } from '../../main/adapters'
@@ -6,6 +6,8 @@ import { isBackstage } from './Activity'
 import type { AgentDef, Detection } from '../../shared/types'
 import { stripBlocks, type PaneStatus, type Runtime } from './engine'
 import type { Msg, Pane, Part } from './state'
+import type { TeamTask } from '../../shared/acceptance'
+import { TaskCard, type TaskActions } from './TaskCard'
 import { Fold, Glyph, Markdown, OptionList, Popover, fmtDur, fmtTokens, sideColor } from './ui'
 
 const STATUS: Record<PaneStatus, string> = {
@@ -34,6 +36,9 @@ interface Props {
   onCompact: () => void
   /** Liga/desliga a branch separada deste lado (ausente sem pasta de projeto). */
   onBranch?: () => void
+  /** Tarefas da Equipe desta conversa (o cartão mostra o estado atual, não uma cópia). */
+  tasks?: TeamTask[]
+  taskActions?: TaskActions
   style?: React.CSSProperties
 }
 
@@ -65,7 +70,8 @@ export function ChatPane(p: Props) {
             <div className="thread">
               {shown.map((m) => (
                 <Message key={m.id} m={m} side={p.idx} agentName={p.agent?.name ?? t('Agente')} showThinking={p.showThinking}
-                  peerName={p.peerName} onAnswer={(part, allow) => p.onAnswer(m.id, part, allow)} onLogin={p.onLogin} />
+                  peerName={p.peerName} onAnswer={(part, allow) => p.onAnswer(m.id, part, allow)} onLogin={p.onLogin}
+                  tasks={p.tasks} taskActions={p.taskActions} />
               ))}
             </div>
           )}
@@ -149,9 +155,10 @@ function EmptyPane({ agent, detection, side, onOpenSettings, onLogin }: { agent?
   )
 }
 
-const Message = memo(function Message({ m, side, agentName, showThinking, peerName, onAnswer, onLogin }: {
+const Message = memo(function Message({ m, side, agentName, showThinking, peerName, onAnswer, onLogin, tasks, taskActions }: {
   m: Msg; side: 0 | 1; agentName: string; showThinking: boolean; peerName: (f?: string) => string; onLogin: () => void
   onAnswer: (part: Extract<Part, { k: 'perm' }>, allow: boolean) => void
+  tasks?: TeamTask[]; taskActions?: TaskActions
 }) {
   if (m.from === 'user') return <div className={`msg user ${m.status === 'queued' ? 'queued' : ''}`}>{m.parts.map((x, i) => x.k === 'text' && <Markdown key={i} text={x.text} />)}{m.status === 'queued' && <span className="queued-tag">{t('na fila')}</span>}</div>
   if (m.from === 'peer') {
@@ -162,6 +169,8 @@ const Message = memo(function Message({ m, side, agentName, showThinking, peerNa
     )
   }
   if (m.from === 'app') {
+    const card = m.parts.find((x) => x.k === 'task')
+    if (card?.k === 'task') return <div className="msg"><TaskCard task={tasks?.find((x) => x.id === card.taskId)} actions={taskActions} /></div>
     const special = m.parts.find((x) => x.k === 'handoff' || x.k === 'check' || x.k === 'summary')
     if (special) return <div className="msg">{m.parts.map((x, i) => <PartView key={i} part={x} side={side} onAnswer={onAnswer} showThinking={showThinking} />)}</div>
     return (
@@ -209,11 +218,14 @@ function Relay({ side, title, body, out, markdown }: { side: 0 | 1; title: strin
 }
 
 function ErrorCard({ error, onLogin }: { error: { message: string; kind?: string }; onLogin: () => void }) {
-  const title = error.kind === 'auth' ? t('Sem login') : error.kind === 'quota' ? t('Limite atingido') : error.kind === 'missing' ? t('CLI não encontrado') : t('Falhou')
+  // Prazo da tarefa (E4): a execução parou no limite que a pessoa definiu, não falhou; o cartão da tarefa diz o que ficou pendente.
+  const title = error.kind === 'auth' ? t('Sem login') : error.kind === 'quota' ? t('Limite atingido') : error.kind === 'missing' ? t('CLI não encontrado')
+    : error.kind === 'deadline' ? t('Tempo esgotado') : error.kind === 'trust' ? t('Pasta não confiável') : t('Falhou')
   const fix = error.kind === 'auth' ? '' : error.kind === 'missing' ? t('Veja Ajustes → Agentes.') : ''
   return (
-    <div className={`err-card ${error.kind === 'quota' ? 'quota' : ''}`} role="alert">
-      {error.kind === 'auth' ? <KeyRound size={16} /> : error.kind === 'quota' ? <Ban size={16} /> : <XCircle size={16} />}
+    <div className={`err-card ${error.kind === 'quota' || error.kind === 'deadline' || error.kind === 'trust' ? 'quota' : ''}`} role="alert">
+      {error.kind === 'auth' ? <KeyRound size={16} /> : error.kind === 'quota' ? <Ban size={16} /> : error.kind === 'deadline' ? <TimerOff size={16} />
+        : error.kind === 'trust' ? <ShieldQuestion size={16} /> : <XCircle size={16} />}
       <div><b>{title}</b><div className="body">{error.message}{fix && `\n${fix}`}</div>
         {error.kind === 'auth' && <button className="btn" style={{ marginTop: 8 }} onClick={onLogin}><KeyRound size={14} />{t('Entrar')}</button>}</div>
     </div>
@@ -221,8 +233,8 @@ function ErrorCard({ error, onLogin }: { error: { message: string; kind?: string
 }
 
 function PartView({ part, side, onAnswer, showThinking, caret }: { part: Part; side: 0 | 1; showThinking: boolean; caret?: boolean; onAnswer: (p: Extract<Part, { k: 'perm' }>, allow: boolean) => void }) {
-  // Ferramentas, raciocínio e avisos da CLI ficam no painel de atividade, não no chat.
-  if (part.k === 'tool' || part.k === 'thinking') return null
+  // Ferramentas, raciocínio e avisos da CLI ficam no painel de atividade, não no chat; o cartão da tarefa é da mensagem.
+  if (part.k === 'tool' || part.k === 'thinking' || part.k === 'task') return null
   switch (part.k) {
     case 'text':
       { const body = stripBlocks(part.text); return <>{body && <Markdown text={body} />}{caret && <span className="caret" />}</> }
@@ -255,9 +267,9 @@ function PartView({ part, side, onAnswer, showThinking, caret }: { part: Part; s
       )
     case 'check':
       return (
-        <div className={`check ${part.ok ? 'ok' : 'bad'}`}>
-          <Fold defaultOpen={!part.ok} head={<>
-            <span className={`st-ico ${part.ok ? 'done' : 'error'}`}>{part.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}</span>
+        <div className={`check ${part.ok === true ? 'ok' : part.ok === false ? 'bad' : ''}`}>
+          <Fold defaultOpen={part.ok === false} head={<>
+            <span className={`st-ico ${part.ok === true ? 'done' : part.ok === false ? 'error' : ''}`}>{part.ok === true ? <CheckCircle2 size={14} /> : part.ok === false ? <XCircle size={14} /> : <Info size={14} />}</span>
             <Terminal size={13} className="muted" /><span className="t">{part.title}</span><span className="muted">{fmtDur(part.durationMs)}</span></>}>
             <pre>{part.output || t('Sem saída.')}</pre>
           </Fold>

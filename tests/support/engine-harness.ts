@@ -24,5 +24,6 @@ export function mountEngine(initial: AppState, opts: { manualRender?: boolean } 
   }
   renderToString(createElement(Host))
   if (!engine) throw new Error('useEngine não foi montado.')
-  return { engine, state: () => latest, render: () => { stateRef.current = latest } }
+  /** update: muda o estado como o App (por ex. apagar uma conversa ou uma conexão no meio do ciclo). */
+  return { engine, state: () => latest, render: () => { stateRef.current = latest }, update }
 }

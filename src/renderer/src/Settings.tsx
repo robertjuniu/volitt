@@ -154,25 +154,32 @@ function Appearance(p: Props) {
 function Updates() {
   const u = useUpdate()
   const [version, setVersion] = useState('')
-  useEffect(() => { api.appVersion().then(setVersion) }, [])
-  const busy = u.state === 'checking' || u.state === 'downloading'
+  const [sig, setSig] = useState<Awaited<ReturnType<typeof api.appSignature>> | null>(null)
+  useEffect(() => { api.appVersion().then(setVersion); api.appSignature().then(setSig).catch(() => setSig(null)) }, [])
+  const busy = u.state === 'checking' || u.state === 'downloading' || u.state === 'verifying'
   const msg = {
     idle: '', unsupported: t('Disponível só no app instalado.'), checking: t('Procurando…'),
     none: t('Você está na versão mais recente.'), downloading: t('Baixando a atualização…'),
-    ready: u.version ? t('Versão {v} pronta para instalar.', { v: u.version }) : t('Atualização pronta para instalar.'),
+    verifying: t('Conferindo a assinatura da versão nova…'),
+    ready: (u.version ? t('Versão {v} pronta para instalar.', { v: u.version }) : t('Atualização pronta para instalar.')) + (u.signature ? ` ${t('Assinada por: {who}.', { who: u.signature })}` : ''),
+    blocked: `${t('Atualização recusada: {motivo}', { motivo: u.error ?? '' })} ${u.quarantined ? t('A versão baixada foi posta de lado; nada foi apagado.') : t('Instale pelo instalador oficial para continuar recebendo atualizações.')}`,
     error: t('Não deu para procurar: {error}', { error: u.error ?? '' })
   }[u.state]
+  // Assinatura do executável em uso: mostra o que o Windows conferiu, sem cor como único sinal.
+  const sigText = !sig ? '' : !sig.packaged ? t('versão de desenvolvimento (sem assinatura)')
+    : sig.status === 'valid' ? t('válida, de {who}', { who: sig.identity ?? '?' })
+    : sig.status === 'unsigned' ? t('sem assinatura') : sig.status === 'invalid' ? t('inválida') : t('não conferida')
   return (
     <div className="section">
       <h4>{t('Atualizações')}</h4>
-      <p className="desc">{t('Versão instalada: {v}', { v: version })}</p>
+      <p className="desc">{t('Versão instalada: {v}', { v: version })}{sigText && <> · {t('Assinatura: {estado}', { estado: sigText })}</>}</p>
       <div className="inline" style={{ marginTop: 8 }}>
         {u.state === 'ready' || u.state === 'downloading'
           ? <button className="btn primary" onClick={() => api.installUpdate()} disabled={u.state !== 'ready'}>
               {u.state !== 'ready' ? <Loader2 size={14} className="spin" /> : <Download size={14} />}{t('Atualizar e reiniciar')}</button>
           : <button className="btn" onClick={() => api.checkUpdates()} disabled={busy || u.state === 'unsupported'}>
               {busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Procurar atualizações')}</button>}
-        {msg && <span style={{ fontSize: 12.5, color: u.state === 'error' ? 'var(--err)' : 'var(--muted)' }}>{msg}</span>}
+        {msg && <span role={u.state === 'blocked' || u.state === 'error' ? 'alert' : undefined} style={{ fontSize: 12.5, color: u.state === 'error' || u.state === 'blocked' ? 'var(--err)' : 'var(--muted)' }}>{msg}</span>}
       </div>
     </div>
   )
@@ -197,7 +204,7 @@ function Connections(p: Props) {
 
 function SshCard(p: Props & { c: Connection }) {
   const { c } = p
-  const [test, setTest] = useState<{ busy?: boolean; ok?: boolean; msg?: string } | null>(null)
+  const [test, setTest] = useState<{ busy?: boolean; ok?: boolean; msg?: string; mismatch?: boolean } | null>(null)
   const [pw, setPw] = useState('')
   const set = (patch: Partial<Connection>) => p.update((s) => ({ ...s, connections: s.connections.map((x) => (x.id === c.id ? { ...x, ...patch } : x)) }))
   const inUse = p.state.conversations.filter((x) => x.connectionId === c.id).length
@@ -209,10 +216,18 @@ function SshCard(p: Props & { c: Connection }) {
       if (!enc) return setTest({ ok: false, msg: t('Não deu para guardar a senha. Use uma chave SSH.') })
       conn = { ...c, passwordEnc: enc }; set({ passwordEnc: enc }); setPw('')
     }
-    const r = await api.sshTest(conn)
-    if (r.ok && !c.hostFingerprint && r.fingerprint) set({ hostFingerprint: r.fingerprint })
-    setTest({ ok: r.ok, msg: r.ok ? `Conectado: ${r.info}` : r.error })
+    // A identidade do servidor é conferida no processo principal (primeira conexão pede confirmação lá).
+    const r = await api.sshTest(conn).catch((e) => ({ ok: false as const, error: String(e?.message ?? e), info: undefined, fingerprint: undefined, hostKey: undefined }))
+    if (r.ok && r.fingerprint && c.hostFingerprint !== r.fingerprint) set({ hostFingerprint: r.fingerprint })
+    setTest({ ok: r.ok, msg: r.ok ? t('Conectado: {info}', { info: r.info ?? '' }) : r.error, mismatch: r.hostKey === 'mismatch' })
     if (r.ok) p.runDetect(c.id)
+  }
+  /** Troca de chave do servidor: o main confirma com a pessoa e esquece só este destino. */
+  const forget = async () => {
+    const r = await api.sshForget(c).catch(() => ({ ok: false, removed: false }))
+    if (!r.ok) return
+    set({ hostFingerprint: undefined })
+    setTest({ ok: true, msg: t('Identidade esquecida. Teste a conexão para conferir a nova impressão digital.') })
   }
   return (
     <div className="card">
@@ -245,14 +260,15 @@ function SshCard(p: Props & { c: Connection }) {
           {c.auth === 'agent' && <div className="field"><span>&nbsp;</span><small>{t('Chaves do')} <span className="mono">ssh-add</span>.</small></div>}
         </div>
         {c.hostFingerprint && (
-          <div className="field"><span>Chave do servidor (confiada na primeira conexão)</span>
+          <div className="field"><span>{t('Chave do servidor (confirmada na primeira conexão)')}</span>
             <div className="inline"><span className="mono muted" style={{ fontSize: 12, wordBreak: 'break-all', flex: 1 }}>{c.hostFingerprint}</span>
-              <button className="btn ghost" onClick={() => set({ hostFingerprint: undefined })} title={t('Use só se você reinstalou o servidor')}>{t('Esquecer')}</button></div></div>
+              <button className="btn ghost" onClick={forget} title={t('Use só se você reinstalou o servidor')}>{t('Esquecer')}</button></div></div>
         )}
         <div className="inline" style={{ marginTop: 4 }}>
           <button className="btn primary" onClick={run} disabled={test?.busy || !c.host}>{test?.busy ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}{t('Testar conexão')}</button>
           {test && !test.busy && <span style={{ fontSize: 12.5, color: test.ok ? 'var(--ok)' : 'var(--err)', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
             {test.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}{test.msg}</span>}
+          {test?.mismatch && <button className="btn ghost" onClick={forget}>{t('Esquecer a identidade salva')}</button>}
         </div>
       </div>
     </div>
@@ -337,6 +353,74 @@ function AgentCard(p: Props & { a: AgentDef; conn: Connection }) {
 
 // ---------- Histórico ----------
 
+/** Número com uma casa no formato do idioma (7,3 em português; 7.3 em inglês). */
+const num = (x: number) => x.toLocaleString(getLang() === 'en' ? 'en-US' : 'pt-BR', { maximumFractionDigits: 1, minimumFractionDigits: 1 })
+const size = (b: number) => (b >= 1048576 ? `${num(b / 1048576)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
+
+/**
+ * Arquivo do histórico e anexos (E7 · T29): quanto ocupa, quanto tempo cada gravação segura o app (p50/p95), as cópias
+ * guardadas e como ele abriu. Anexos aparecem por estado, em texto; só os sem uso podem ir para a Lixeira, com confirmação.
+ */
+function DataPanel() {
+  const [st, setSt] = useState<Awaited<ReturnType<typeof api.storeStats>> | null>(null)
+  const [media, setMedia] = useState<Awaited<ReturnType<typeof api.mediaScan>> | null>(null)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const refresh = () => { api.storeStats().then(setSt).catch(() => setSt(null)); api.mediaScan().then(setMedia).catch(() => setMedia(null)) }
+  useEffect(refresh, [])
+  const clean = async () => {
+    setBusy(true)
+    try {
+      const r = await api.mediaClean()
+      setNote(r.canceled ? t('Nada foi movido.') : [
+        t('{n} anexo(s) na Lixeira.', { n: r.moved }),
+        r.kept ? t('{n} passou a ser usado e ficou.', { n: r.kept }) : '',
+        r.failed ? t('{n} não deu para mover.', { n: r.failed }) : ''
+      ].filter(Boolean).join(' '))
+    } finally { setBusy(false); refresh() }
+  }
+  const load = st?.load
+  const loadNote = !load ? '' : [
+    load.corruptKept && t('O histórico estava ilegível nesta abertura e ficou guardado em {file}.', { file: load.corruptKept }),
+    load.source === 'bak' && t('Esta sessão abriu a cópia de segurança da gravação anterior.'),
+    load.newerFormat && t('Os dados vieram de uma versão mais nova do Volitt (formato {n}).', { n: load.newerFormat })
+  ].filter(Boolean).join(' ')
+  const tot = media?.totals
+  const rows: [string, { n: number; bytes: number } | undefined, string][] = [
+    [t('Em uso'), tot?.em_uso, t('alguma conversa cita o arquivo')],
+    [t('Recentes'), tot?.recente, t('menos de um dia; podem estar num rascunho')],
+    [t('Sem registro'), tot?.sem_registro, t('de antes deste controle; o Volitt não remove sozinho')],
+    [t('Sem uso'), tot?.sem_uso, t('nenhuma conversa cita e têm mais de um dia')]
+  ]
+  return (
+    <>
+      <div className="section">
+        <h4>{t('Arquivo do histórico')}</h4>
+        <p className="desc">
+          {st ? (st.count
+            ? t('{tamanho} · cada gravação segura o app por {p50} ms (mediana) e {p95} ms (p95), nas últimas {n}.', { tamanho: size(st.bytes), p50: num(st.p50), p95: num(st.p95), n: st.count })
+            : t('Ainda sem gravações medidas nesta instalação.')) : ''}
+        </p>
+        {st && st.backups.length > 0 && <p className="desc">{t('Cópias guardadas: {lista}', { lista: st.backups.map((b) => `${b.name} (${size(b.bytes)})`).join(', ') })}</p>}
+        {loadNote && <p className="desc" role="status"><AlertCircle size={14} style={{ verticalAlign: -2 }} /> {loadNote}</p>}
+        <button className="btn" onClick={() => api.revealData('dados')}><FolderOpen size={14} />{t('Abrir pasta de dados')}</button>
+      </div>
+      <div className="section">
+        <h4>{t('Anexos')}</h4>
+        <p className="desc">{t('Prints colados no chat ficam numa pasta do Volitt. Só saem por pedido seu, vão para a Lixeira e nunca se alguma conversa os usa.')}</p>
+        {tot && <ul className="desc" style={{ margin: '4px 0 8px', paddingLeft: 18 }}>
+          {rows.map(([label, v, hint]) => <li key={label}><b>{label}</b>: {t('{n} arquivo(s), {tamanho}', { n: v?.n ?? 0, tamanho: size(v?.bytes ?? 0) })} · {hint}</li>)}
+        </ul>}
+        <div className="inline">
+          <button className="btn" disabled={busy || !tot?.sem_uso.n} onClick={clean}><Trash2 size={14} />{t('Mover {n} sem uso para a Lixeira', { n: tot?.sem_uso.n ?? 0 })}</button>
+          <button className="btn ghost" onClick={() => api.revealData('anexos')}><FolderOpen size={14} />{t('Abrir pasta de anexos')}</button>
+        </div>
+        {note && <p className="desc" role="status">{note}</p>}
+      </div>
+    </>
+  )
+}
+
 function HistoryTab(p: Props) {
   const all = p.state.conversations
   const archived = all.filter((c) => c.archived)
@@ -348,6 +432,7 @@ function HistoryTab(p: Props) {
         <div className="card"><div className="card-head"><History size={18} className="muted" />
           <div className="t"><b>{t('{n} conversa(s)', { n: all.length })}</b><span>{t('{n} arquivada(s)', { n: archived.length })}{all[0] ? ` · ${t('última atividade {ago}', { ago: fmtAgo(Math.max(...all.map((c) => c.updatedAt))) })}` : ''}</span></div></div></div>
       </div>
+      <DataPanel />
       <div className="section">
         <h4>{t('Limpeza')}</h4>
         {!confirm

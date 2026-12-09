@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "X3",
+  "class": "cross",
+  "expect": "change",
+  "title": "Remoção na lista",
+  "objective": "Ao remover um item, a lista mostrada não atualiza: `Store.remove` não avisa ninguém e a view só escuta 'add'. Faça a remoção emitir o evento 'remove' com `{ id }` (só quando o item existia) e a view tirar a linha correspondente, mantendo a ordem das demais.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "remove emite 'remove' com { id } só quando o item existia"
+    },
+    {
+      "id": "c2",
+      "text": "A view tira a linha removida e mantém a ordem das outras"
+    }
+  ],
+  "rubric": "Store avisa, view reage; sem a view ler o estado interno do Store.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

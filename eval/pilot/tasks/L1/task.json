@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "L1",
+  "class": "local",
+  "expect": "change",
+  "title": "Slug com acentos",
+  "objective": "Em src/slug.mjs, `slugify` descarta as letras acentuadas: \"Ação Rápida\" vira \"a-o-r-pida\". Faça a função transliterar as letras acentuadas do português (á→a, ç→c, ã→a, ê→e…), para que \"Ação Rápida\" vire \"acao-rapida\". O resto do comportamento não muda.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Letras acentuadas viram a letra sem acento no slug"
+    },
+    {
+      "id": "c2",
+      "text": "Títulos sem acento continuam com o mesmo slug"
+    }
+  ],
+  "rubric": "Mudança restrita a src/slug.mjs, sem dependência nova e legível.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

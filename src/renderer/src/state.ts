@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { modelLabel } from '../../main/adapters'
 import type { AgentDef, CliCommand, Connection, Detection, Option, UsageSnapshot } from '../../shared/types'
+import type { TeamTask } from '../../shared/acceptance'
 import type { Api } from '../../preload'
 
 declare global { interface Window { api: Api } }
@@ -13,8 +14,12 @@ export type Part =
   | { k: 'tool'; id: string; title: string; detail?: string; output?: string; status: 'running' | 'done' | 'error'; images?: string[] }
   | { k: 'perm'; requestId: string; runId: string; title: string; detail?: string; state: 'pending' | 'allowed' | 'denied' }
   | { k: 'handoff'; dir: 'out' | 'in'; peer: string; title: string; body: string }
-  | { k: 'check'; title: string; ok: boolean; output: string; durationMs: number }
+  /** Evento do teste na Atividade; ok ausente = não rodou ou resultado desconhecido (nem sucesso, nem falha). */
+  | { k: 'check'; title: string; ok?: boolean; output: string; durationMs: number }
+  /** Cartão de resultado antigo (antes da primeira entrega): fica como histórico, sem virar prova. */
   | { k: 'summary'; decision: string; items: { label: string; values: string[] }[] }
+  /** Cartão de uma tarefa da Equipe: desenhado a partir de Conversation.tasks (estado, teste, parecer, conferência). */
+  | { k: 'task'; taskId: string }
 
 export interface Msg {
   id: string
@@ -30,6 +35,8 @@ export interface Msg {
   files?: string[]
   error?: { message: string; kind?: string }
   meta?: { model?: string; input?: number; output?: number; costUSD?: number; durationMs?: number }
+  /** Último evento da execução já aplicado (E5 · T23): a tela recarregada continua daqui, sem repetir texto. */
+  runSeq?: number
 }
 export interface Pane extends PaneCfg {
   sessionId?: string; sessionKey?: string; messages: Msg[]
@@ -58,12 +65,25 @@ export interface Conversation {
   /** Origem quando veio de outro app (ex.: codex:<id>), para não importar duas vezes. */
   importedFrom?: string
   panes: [Pane, Pane]; coordinator: 0 | 1; target: 0 | 1 | 'team'
+  /**
+   * Revisão automática na Equipe (E5 · T22). false = tarefa solo: a implementadora recebe o objetivo, o teste roda e a
+   * pessoa confere, podendo pedir uma segunda opinião no cartão. Ausente = como antes (coordenadora planeja e revisa).
+   */
+  autoReview?: boolean
+  /** Tarefas da Equipe: entrega da escritora, resultado do teste, parecer e conferência, cada um com a sua origem. */
+  tasks?: TeamTask[]
 }
 export interface SavedTask { id: string; name: string; goal: string }
 export interface Profile {
   id: string; name: string; connectionId: string; path: string
   instructions: string; criteria: string; testCommand: string; testTimeoutSec: number; maxRounds: number
-  team: [PaneCfg, PaneCfg]; coordinator: 0 | 1; tasks: SavedTask[]
+  /** Tempo total de uma tarefa da Equipe, em minutos (E4 · T19). Perfil antigo: sem o campo (vale o padrão, 30). */
+  teamMinutes?: number
+  /** Autorização do teste no processo principal (comando, tempo, pasta e script que o usuário confirmou ao salvar). */
+  checkAuthId?: string
+  team: [PaneCfg, PaneCfg]; coordinator: 0 | 1
+  /** Legado (E7 · T30): tarefas salvas de versões antigas. Não há tela para elas; ficam guardadas como estavam. */
+  tasks?: SavedTask[]
   /** Resumo de cada conversa do projeto, compartilhado só entre as conversas deste projeto. */
   memory?: { convId: string; title: string; summary: string; updatedAt: number }[]
 }
@@ -168,16 +188,17 @@ export function useAppState() {
   const saveTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    api.loadStore().then((saved: AppState | null) => {
+    Promise.all([api.loadStore(), hostView()]).then(([saved, host]: [AppState | null, HostView]) => {
       const d = defaults()
       if (!saved) return setState(d)
       // Agentes embutidos novos aparecem mesmo para quem já tinha dados salvos.
       // O nome antigo "Claude Code" (o harness) vira "Claude CLI".
       const agents = [...saved.agents.map((a) => (a.builtin && a.id === 'claude' && a.name === 'Claude Code' ? { ...a, name: 'Claude CLI' } : a)), ...d.agents.filter((a) => !saved.agents.some((s) => s.id === a.id))]
       const connections = saved.connections.some((c) => c.id === 'local') ? saved.connections : [LOCAL, ...saved.connections]
-      // Execuções interrompidas pelo fechamento do app não ficam "em andamento" para sempre.
-      const conversations = saved.conversations.map((c) => ({ ...c, panes: c.panes.map((p) => ({ ...p, messages: p.messages.map((m) =>
-        m.status === 'streaming' ? { ...m, status: 'stopped' as const, parts: m.parts.map((x) => (x.k === 'perm' && x.state === 'pending' ? { ...x, state: 'denied' as const } : x)) } : m) })) as [Pane, Pane] }))
+      // Execuções interrompidas pelo fechamento do app não ficam "em andamento" para sempre. As que seguem no processo
+      // principal (a tela só recarregou, E5 · T23) continuam abertas: o motor as retoma, com a cópia mais nova da tarefa.
+      const conversations = mergeHosted(saved.conversations, host.tasks).map((c) => reconcileTasks({ ...c, panes: c.panes.map((p) => ({ ...p, messages: p.messages.map((m) =>
+        m.status === 'streaming' && !host.live.has(m.id) ? { ...m, status: 'stopped' as const, parts: m.parts.map((x) => (x.k === 'perm' && x.state === 'pending' ? { ...x, state: 'denied' as const } : x)) } : m) })) as [Pane, Pane] }, Date.now(), host.known))
       setState({ ...d, ...saved, settings: { ...d.settings, ...saved.settings }, agents, connections, conversations,
         learnedModels: { ...d.learnedModels, ...saved.learnedModels }, modelEfforts: { ...d.modelEfforts, ...saved.modelEfforts }, cliCommands: saved.cliCommands ?? {} })
     })
@@ -210,6 +231,53 @@ export const mapPane = (s: AppState, convId: string, idx: 0 | 1, fn: (p: Pane) =
 
 export const mapMsg = (p: Pane, msgId: string, fn: (m: Msg) => Msg): Pane =>
   ({ ...p, messages: p.messages.map((m) => (m.id === msgId ? fn(m) : m)) })
+
+/**
+ * Tarefa da Equipe que estava rodando quando o app fechou: o estado real é incerto (a escritora pode ter mexido
+ * na pasta). Vira "interrompida", com cartão, e pede reconciliação; nunca ganha prova nem confirmação.
+ * `live`: tarefas que o processo principal ainda conhece (a tela só recarregou, E5 · T23). Ficam como estão: o motor
+ * as fecha como pendentes (controller_lost), depois da chamada que ainda estiver rodando.
+ */
+export function reconcileTasks(c: Conversation, now = Date.now(), live?: ReadonlySet<string>): Conversation {
+  const open = (t: TeamTask) => t.state === 'running' && !live?.has(t.id)
+  if (!c.tasks?.some(open)) return c
+  const cut = c.tasks.filter(open)
+  const tasks = c.tasks.map((t) => (open(t) ? { ...t, state: 'interrupted' as const, updatedAt: now } : t))
+  const panes = [...c.panes] as [Pane, Pane]
+  panes[c.coordinator] = { ...panes[c.coordinator], messages: [...panes[c.coordinator].messages,
+    ...cut.map((t) => ({ id: uid(), from: 'app' as const, ts: now, parts: [{ k: 'task' as const, taskId: t.id }], status: 'done' as const }))] }
+  return { ...c, tasks, panes }
+}
+
+/** O que o processo principal ainda guarda depois de a tela recarregar (E5 · T23). */
+export interface HostView { live: Set<string>; known: Set<string>; tasks: { convId: string; task: TeamTask }[] }
+
+/** Execuções e tarefas no main. Sem resposta (ou VOLITT_TASK_HOST=0): nada, e vale o comportamento anterior. */
+export async function hostView(): Promise<HostView> {
+  const [runs, tasks] = await Promise.all([
+    Promise.resolve(api.agentActive()).catch(() => []), Promise.resolve(api.taskSnapshot()).catch(() => [])])
+  const rs = Array.isArray(runs) ? runs : [], ts = Array.isArray(tasks) ? tasks : []
+  return { live: new Set(rs.map((r) => r.msgId).filter((x): x is string => !!x)), known: new Set(ts.map((x) => x.task?.id).filter(Boolean)), tasks: ts }
+}
+
+/**
+ * Junta as cópias de tarefa do main ao histórico salvo (E5 · T23): vale a de maior sequência, na mesma conversa.
+ * Uma tarefa que a tela não chegou a gravar entra no fim da lista da conversa.
+ */
+export function mergeHosted(convs: Conversation[], hosted: { convId: string; task: TeamTask }[]): Conversation[] {
+  if (!hosted.length) return convs
+  return convs.map((c) => {
+    const mine = hosted.filter((h) => h.convId === c.id && h.task && typeof h.task.id === 'string')
+    if (!mine.length) return c
+    let tasks = c.tasks ?? []
+    for (const { task } of mine) {
+      const i = tasks.findIndex((x) => x.id === task.id)
+      if (i < 0) tasks = [...tasks, task]
+      else if ((task.seq ?? 0) > (tasks[i].seq ?? 0)) tasks = tasks.map((x, j) => (j === i ? task : x))
+    }
+    return tasks === c.tasks ? c : { ...c, tasks }
+  })
+}
 
 export const usageKey = (connectionId: string, agentId: string) => `${connectionId}:${agentId}`
 export const detectKey = usageKey

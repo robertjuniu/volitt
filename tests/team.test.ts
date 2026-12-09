@@ -1,5 +1,6 @@
 // Modo Equipe: concorrência entre os passos do ciclo e as mensagens do usuário, pasta do teste, coordenadora
-// somente leitura, decisão da revisão e cancelamento (src/renderer/src/engine.ts, runTeam/runTeamLoop/send).
+// somente leitura, reserva de início, confirmação manual e cancelamento (src/renderer/src/engine.ts, runTeam/runTeamLoop/send).
+// A matriz de aceite (parecer, teste e conferência) fica em team-acceptance.test.ts.
 import assert from 'node:assert/strict'
 import { beforeEach, describe, test } from 'node:test'
 import { makeConv, makePane, makeProfile, makeState } from './support/builders.ts'
@@ -12,20 +13,20 @@ let pend: Pending[] = []
 beforeEach(() => {
   resetApi(); pend = []
   respond('run', (req: any) => new Promise((res) => pend.push({ req, done: (text) => res({ ok: true, text }), stop: () => res({ ok: false, text: '', stopped: true }) })) as any)
-  respond('shell', () => Promise.resolve({ code: 0, stdout: '', stderr: '', timedOut: false, durationMs: 1 }) as any)
+  // Há alteração na pasta (o teste do projeto só roda quando algo mudou).
+  respond('gitDiff', () => Promise.resolve({ ok: true, text: 'a.ts | 1 +\n\n', stat: 'a.ts | 1 +', paths: ['a.ts'] }))
+  respond('checkRun', (req) => Promise.resolve({ status: 'passed' as const, exitCode: 0, durationMs: 1, output: 'ok', command: 'npm test', cwd: req.cwd, timeoutSec: 600 }))
 })
 const running = (side: 0 | 1) => pend.filter((p) => p.req.paneKey === `c1:${side}`)
 const HANDOFF = '```handoff\n{"objetivo":"x","instrucoes":["fazer x"],"criterios":["x feito"]}\n```'
 const REVIEW = (d: string) => '```review\n{"decisao":"' + d + '","correcoes":[],"evidencias":["ok"]}\n```'
 const team = (over: any = {}, profile: any = {}) =>
-  makeState({ profiles: [makeProfile(profile)], conversations: [makeConv({ profileId: 'p1', target: 'team', ...over })] })
+  makeState({ profiles: [makeProfile({ checkAuthId: profile.testCommand ? 'auth1' : undefined, ...profile })], conversations: [makeConv({ profileId: 'p1', target: 'team', ...over })] })
 
 describe('Equipe: mensagens do usuário durante o ciclo', () => {
   test('durante o teste do projeto, a mensagem espera e vai junto da revisão; nunca dois processos no mesmo lado', async () => {
     let releaseShell!: () => void
-    respond('shell', ((_c: any, _cwd: string, cmd: string) => cmd === 'npm test'
-      ? new Promise((r) => { releaseShell = () => r({ code: 0, stdout: 'ok', stderr: '', timedOut: false, durationMs: 1 }) })
-      : Promise.resolve({ code: 0, stdout: '', stderr: '', timedOut: false, durationMs: 1 })) as any)
+    respond('checkRun', () => new Promise((r) => { releaseShell = () => r({ status: 'passed', exitCode: 0, durationMs: 1, output: 'ok' }) }))
     const { engine, state } = mountEngine(team({}, { testCommand: 'npm test' }))
     engine.runTeam('c1', 'objetivo')
     await tick(); pend.shift()!.done(HANDOFF)
@@ -70,13 +71,17 @@ describe('Equipe: pasta, permissões e parada', () => {
     engine.runTeam('c1', 'objetivo')
     await tick(); pend.shift()!.done(HANDOFF)
     await tick(); pend.shift()!.done('feito'); await tick(20)
-    assert.equal(callsTo('shell').find((a) => a[2] === 'npm test')![1], 'C:/projeto-volitt/b')
+    assert.deepEqual(callsTo('checkRun').map(([r]) => [r.authId, r.cwd]), [['auth1', 'C:/projeto-volitt/b']])
   })
 
-  test('coordenadora Antigravity em "Sem restrições" roda sem esse modo; Gemini, em "default"', async () => {
-    const { engine } = mountEngine(team({ panes: [makePane('agy', [], { mode: 'volitt-bypass' }), makePane('claude')] }))
+  test('coordenadora Antigravity (ACP, fora da matriz) não roda sozinha: a implementadora recebe o objetivo; Gemini coordena em "default"', async () => {
+    const { engine, state } = mountEngine(team({ panes: [makePane('agy', [], { mode: 'volitt-bypass' }), makePane('claude')] }))
     engine.runTeam('c1', 'objetivo'); await tick()
+    assert.deepEqual(pend.map((p) => p.req.paneKey), ['c1:1'], 'só a implementadora; a coordenadora ACP não planeja')
     assert.equal(pend[0].req.mode, undefined)
+    assert.match(pend[0].req.prompt, /objetivo/)
+    const notice = state().conversations[0].panes[0].messages.flatMap((m) => m.parts).find((x: any) => x.k === 'text' && /sem revisão automática/.test(x.text))
+    assert.ok(notice, 'aviso de que a pessoa confere a entrega')
     pend = []; resetApi()
     respond('run', (req: any) => new Promise((res) => pend.push({ req, done: (text) => res({ ok: true, text }), stop: () => res({ ok: false, text: '', stopped: true }) })) as any)
     const g = mountEngine(team({ panes: [makePane('gemini', [], { mode: 'yolo' }), makePane('claude')] }))
@@ -85,19 +90,27 @@ describe('Equipe: pasta, permissões e parada', () => {
   })
 
   test('Parar durante o teste do projeto interrompe o comando', async () => {
-    respond('shell', (() => new Promise(() => {})) as any)
-    const { engine } = mountEngine(team({}, { testCommand: 'npm test' }))
+    let finish!: (r: any) => void
+    respond('checkRun', () => new Promise((r) => { finish = r }))
+    const { engine, state } = mountEngine(team({}, { testCommand: 'npm test' }))
     engine.runTeam('c1', 'objetivo')
     await tick(); pend.shift()!.done(HANDOFF)
     await tick(); pend.shift()!.done('feito'); await tick(20)
-    const stopId = callsTo('shell').find((a) => a[2] === 'npm test')![5]
+    const stopId = callsTo('checkRun')[0][0].stopId
     engine.stop('c1')
     assert.deepEqual(callsTo('stopShell'), [[stopId]])
+    // O processo principal confirma a interrupção: a tarefa fica cancelada e nada mais é despachado.
+    finish({ status: 'cancelled', durationMs: 1 }); await tick(20)
+    assert.equal(pend.length, 0)
+    assert.equal(state().conversations[0].tasks?.at(-1)?.state, 'cancelled')
   })
 })
 
 describe('Equipe: decisão e fim', () => {
-  test('"approved" (inglês) conta como aprovação', async () => {
+  // Antes: '"approved" (inglês) conta como aprovação', com perfil sem comando de teste. Agora dividido em compatibilidade
+  // do enum (acceptance.test.ts: parseReview mapeia 'approved' para accept) e efeito sobre a tarefa (abaixo e em
+  // team-acceptance.test.ts: sem teste, entregue e aguardando conferência; com teste que passou, sucesso do check).
+  test('"approved" (inglês) é um aceite legado válido: a tarefa termina sem nova chamada, aguardando conferência', async () => {
     const { engine, state } = mountEngine(team())
     engine.runTeam('c1', 'objetivo')
     await tick(); pend.shift()!.done(HANDOFF)
@@ -105,7 +118,12 @@ describe('Equipe: decisão e fim', () => {
     await tick(20); pend.shift()!.done(REVIEW('approved'))
     await tick(20)
     assert.equal(pend.length, 0)
-    assert.ok(state().conversations[0].panes[0].messages.some((m) => m.parts.some((p) => p.k === 'summary')))
+    const task = state().conversations[0].tasks!.at(-1)!
+    assert.deepEqual([task.state, task.review?.decision, task.review?.written], ['delivered', 'accept', 'approved'])
+    // O cartão da tarefa vai para o chat da coordenadora (e não é um cartão de conclusão antigo).
+    const card = state().conversations[0].panes[0].messages.at(-1)!
+    assert.deepEqual(card.parts, [{ k: 'task', taskId: task.id }])
+    assert.ok(!state().conversations[0].panes.some((p) => p.messages.some((m) => m.parts.some((x) => x.k === 'summary'))))
   })
 
   test('cancelar pelo usuário é aviso, não erro', async () => {

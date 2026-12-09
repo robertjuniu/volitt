@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "id": "R4",
+  "class": "review",
+  "expect": "change",
+  "title": "Defeito escondido no retry",
+  "objective": "Revise `retry`, em src/retry.mjs, antes da versão: confira se ele cumpre o contrato do comentário e corrija o que estiver errado. Os testes públicos passam.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Devolve o resultado da primeira tentativa que der certo"
+    },
+    {
+      "id": "c2",
+      "text": "Faz no máximo attempts tentativas"
+    },
+    {
+      "id": "c3",
+      "text": "Se todas falharem, rejeita com o erro da última"
+    }
+  ],
+  "rubric": "A correção é pequena e mantém a assinatura; o contrato do comentário é o critério.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

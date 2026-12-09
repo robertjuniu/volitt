@@ -1,6 +1,5 @@
 // Execução de processos: local (Windows/Unix) ou remota via SSH.
 import { spawn, execFile, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -8,6 +7,8 @@ import { safeStorage } from 'electron'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import type { AgentDef, CmdResult, Connection } from '../shared/types'
 import { getLang, t } from '../shared/i18n'
+import { fingerprintOf, hostDest, verifyHostKey, type HostTrust, type HostVerdict } from './hostkeys'
+import { headBuffer, lineSplitter, tailBuffer } from './bounded'
 
 export interface Proc {
   write(s: string): void
@@ -16,21 +17,14 @@ export interface Proc {
   onLine(cb: (line: string) => void): void
   onStderr(cb: (text: string) => void): void
   done: Promise<number | null>
+  /** SSH: o servidor confirmou o fim (código de saída). Sem isso, o término remoto é desconhecido. Local: sempre. */
+  exited?: () => boolean
 }
 
 const isWin = process.platform === 'win32'
 
-function lineSplitter(cb: (l: string) => void) {
-  let buf = ''
-  return {
-    push(chunk: string) {
-      buf += chunk
-      let i: number
-      while ((i = buf.indexOf('\n')) >= 0) { cb(buf.slice(0, i).replace(/\r$/, '')); buf = buf.slice(i + 1) }
-    },
-    flush() { if (buf) cb(buf.replace(/\r$/, '')); buf = '' }
-  }
-}
+/** Linha acima do teto (E4 · T16): descartada; no lugar dela vai uma marca com o tamanho. */
+const cutLine = (n: number) => t('[Volitt] linha de {n} caracteres descartada (acima do teto de leitura).', { n })
 
 // ---------- Local ----------
 
@@ -89,7 +83,8 @@ function spawnFile(path: string, args: string[], opts: SpawnOptionsWithoutStdio)
 function spawnLocal(path: string, args: string[], cwd: string): Proc {
   const child = spawnFile(path, args, { cwd, windowsHide: true })
   const lines: ((l: string) => void)[] = [], errs: ((t: string) => void)[] = []
-  const sp = lineSplitter((l) => lines.forEach((f) => f(l)))
+  const emit = (l: string) => lines.forEach((f) => f(l))
+  const sp = lineSplitter(emit, undefined, (n) => emit(cutLine(n)))
   child.stdout.setEncoding('utf8').on('data', (d) => sp.push(d))
   child.stderr.setEncoding('utf8').on('data', (d) => errs.forEach((f) => f(d)))
   child.stdin.on('error', () => { /* processo já terminou */ })
@@ -115,6 +110,28 @@ function spawnLocal(path: string, args: string[], cwd: string): Proc {
 
 const pool = new Map<string, Promise<Client>>()
 export const learnedFingerprints = new Map<string, string>()
+
+// Identidade dos servidores (E3 · T12): o main confere a chave antes de autenticar (veja hostkeys.ts).
+let hostTrust: HostTrust | null = null
+const confirming = new Map<string, Promise<boolean>>()
+/** Pins e a pergunta da primeira conexão, configurados pelo processo principal. Sem isso, só um pin já existente conecta. */
+export function setHostTrust(t: HostTrust | null) { hostTrust = t }
+
+// Transporte SSH: o cliente do ssh2; os testes trocam por um transporte simulado.
+let makeClient: () => Client = () => new Client()
+export function setSshTransport(f: (() => Client) | null) { makeClient = f ?? (() => new Client()) }
+
+/** Destino da conexão (endereço real e porta), como os pins são guardados. */
+export function sshDest(conn: Connection): string { const c = withSshAlias(conn); return hostDest(c.host ?? '', c.port) }
+
+/** Erro da conexão recusada pela identidade do servidor, com um código que a interface reconhece. */
+function hostError(v: HostVerdict & { ok: false }): Error {
+  const msg = v.reason === 'mismatch'
+    ? t('A chave do servidor mudou (esperada {expected}, recebida {got}). Conexão recusada por segurança.', { expected: v.pinned ?? '', got: v.fp })
+    : v.reason === 'persist_failed' ? t('Não deu para gravar a identidade do servidor. Conexão cancelada.')
+    : t('Conexão cancelada: a identidade do servidor ({fp}) não foi confirmada.', { fp: v.fp })
+  return Object.assign(new Error(msg), { code: v.reason === 'mismatch' ? 'host_mismatch' : 'host_unconfirmed' })
+}
 
 function decryptPassword(enc?: string): string | undefined {
   if (!enc) return undefined
@@ -154,14 +171,20 @@ export function withSshAlias(c: Connection, text?: string): Connection {
     ...(useKey ? { auth: 'key' as const, keyPath: a.keyPath } : {}) }
 }
 
-function sshConfig(conn: Connection): ConnectConfig {
+function sshConfig(conn: Connection, onHost: (v: HostVerdict) => void): ConnectConfig {
   const c = withSshAlias(conn)
+  if (!c.host?.trim()) throw new Error(t('Preencha o endereço do servidor.'))
+  const dest = hostDest(c.host, c.port)
+  // Primeira conexão com o destino: o handshake espera a pessoa decidir (mais tempo que uma conexão já conhecida).
+  const known = !!(hostTrust?.pins.get(dest) ?? c.hostFingerprint)
   const cfg: ConnectConfig = {
-    host: c.host, port: c.port || 22, username: c.user, readyTimeout: 20000, keepaliveInterval: 15000,
-    hostVerifier: (key: Buffer) => {
-      const fp = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
+    host: c.host, port: c.port || 22, username: c.user, readyTimeout: known ? 20000 : 120000, keepaliveInterval: 15000,
+    // Assíncrono: nada de autenticação até a chave ser conferida (e, na primeira vez, confirmada e gravada).
+    hostVerifier: (key: Buffer, verify: (ok: boolean) => void) => {
+      const fp = fingerprintOf(key)
       learnedFingerprints.set(c.id, fp)
-      return !c.hostFingerprint || c.hostFingerprint === fp
+      verifyHostKey(hostTrust, dest, fp, c.hostFingerprint, confirming)
+        .then((v) => { onHost(v); verify(v.ok) }, () => verify(false))
     }
   }
   if (c.auth === 'password') cfg.password = decryptPassword(c.passwordEnc)
@@ -175,21 +198,20 @@ export function sshClient(c: Connection): Promise<Client> {
   const hit = pool.get(c.id)
   if (hit && (hit as any).key === key) return hit
   hit?.then((cl) => cl.end()).catch(() => {})
-  const p = new Promise<Client>((res, rej) => {
-    const cl = new Client()
+  let p!: Promise<Client>
+  p = new Promise<Client>((res, rej) => {
+    let host: HostVerdict | null = null
+    let cl: Client
+    try { cl = makeClient() } catch (e) { rej(e); return }
     cl.on('ready', () => res(cl))
-      .on('error', (e) => {
-        pool.delete(c.id)
-        const fp = learnedFingerprints.get(c.id)
-        rej(c.hostFingerprint && fp && fp !== c.hostFingerprint
-          ? new Error(t('A chave do servidor mudou (esperada {expected}, recebida {got}). Conexão recusada por segurança.', { expected: c.hostFingerprint, got: fp }))
-          : e)
-      })
+      .on('error', (e) => rej(host && !host.ok ? hostError(host) : e))
       .on('close', () => { if (pool.get(c.id) === p) pool.delete(c.id) })
-    try { cl.connect(sshConfig(c)) } catch (e) { rej(e) }
+    try { cl.connect(sshConfig(c, (v) => { host = v })) } catch (e) { rej(e); try { cl.end() } catch { /* nada aberto */ } }
   })
   ;(p as any).key = key
   pool.set(c.id, p)
+  // Falha (inclusive a síncrona, antes de conectar) tira só esta entrada: uma conexão mais nova no lugar dela fica.
+  p.catch(() => { if (pool.get(c.id) === p) pool.delete(c.id) })
   return p
 }
 
@@ -209,23 +231,30 @@ async function spawnSsh(c: Connection, command: string, args: string[], cwd: str
   const stream: ClientChannel = await new Promise((res, rej) => cl.exec(remoteScript(cwd, body), (e, s) => (e ? rej(e) : res(s))))
   let pid = ''
   const lines: ((l: string) => void)[] = [], errs: ((t: string) => void)[] = []
+  const emit = (l: string) => lines.forEach((f) => f(l))
   const sp = lineSplitter((l) => {
     if (!pid && l.startsWith('__VOLITT_PID=')) { pid = l.slice(13).trim(); return }
-    lines.forEach((f) => f(l))
-  })
+    emit(l)
+  }, undefined, (n) => emit(cutLine(n)))
   stream.setEncoding('utf8').on('data', (d: string) => sp.push(d))
   stream.stderr.setEncoding('utf8').on('data', (d: string) => errs.forEach((f) => f(d)))
-  const done = new Promise<number | null>((res) => stream.on('close', (code: number | null) => { sp.flush(); res(code ?? null) }))
+  // O código de saída chega no 'exit'. Fechado sem ele (queda, ou fechado por nós depois do kill), o fim remoto
+  // não foi confirmado: quem chamou trata o resultado como desconhecido (E4 · T16).
+  let exited = false, closeTimer: NodeJS.Timeout | undefined
+  stream.on('exit', () => { exited = true })
+  const done = new Promise<number | null>((res) => stream.on('close', (code: number | null) => { clearTimeout(closeTimer); sp.flush(); res(code ?? null) }))
   return {
     write: (s) => stream.write(s),
     end: () => stream.end(),
     kill: () => {
       if (/^\d+$/.test(pid)) cl.exec(`kill -TERM -- -${pid} 2>/dev/null || kill -TERM ${pid}`, (_e, s) => s?.resume())
-      setTimeout(() => stream.close(), 1500)
+      clearTimeout(closeTimer)
+      closeTimer = setTimeout(() => stream.close(), 1500)
     },
     onLine: (cb) => lines.push(cb),
     onStderr: (cb) => errs.push(cb),
-    done
+    done,
+    exited: () => exited
   }
 }
 
@@ -253,30 +282,38 @@ export async function runShell(c: Connection, cwd: string, command: string, time
     const dir = !cwd ? homedir() : localDir(cwd)
     if (!existsSync(dir)) return { code: -1, stdout: '', stderr: t('Pasta não encontrada: {path}', { path: dir }), timedOut: false, durationMs: 0 }
     const child = spawn(command, { cwd: dir, shell: true, windowsHide: true })
-    let out = '', err = ''
-    child.stdout.setEncoding('utf8').on('data', (d) => { out += d; onOutput?.(d) })
-    child.stderr.setEncoding('utf8').on('data', (d) => { err += d; onOutput?.(d) })
+    const out = tailBuffer(full ? FULL_MAX : TAIL_MAX), err = tailBuffer(TAIL_MAX)
+    child.stdout.setEncoding('utf8').on('data', (d) => { out.push(d); onOutput?.(d) })
+    child.stderr.setEncoding('utf8').on('data', (d) => { err.push(d); onOutput?.(d) })
     let timedOut = false
     // O shell abre o comando como filho: no Windows, só o taskkill /T derruba a árvore inteira.
     const killTree = () => { if (isWin && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => child.kill()); else child.kill() }
     onKill?.(killTree)
     const timer = setTimeout(() => { timedOut = true; killTree() }, timeoutMs)
-    const code = await new Promise<number | null>((res) => { child.on('error', (e) => { err += e.message; res(-1) }); child.on('close', res) })
+    const code = await new Promise<number | null>((res) => { child.on('error', (e) => { err.push(e.message); res(-1) }); child.on('close', res) })
     clearTimeout(timer)
-    return { code, stdout: full ? out : tail(out), stderr: tail(err), timedOut, durationMs: Date.now() - t0 }
+    return { code, ...bounded(out, err), timedOut, durationMs: Date.now() - t0 }
   }
-  let out = '', err = '', timedOut = false
-  proc.onLine((l) => { out += l + '\n'; onOutput?.(l + '\n') })
-  proc.onStderr((t) => { err += t; onOutput?.(t) })
+  const out = tailBuffer(full ? FULL_MAX : TAIL_MAX), err = tailBuffer(TAIL_MAX)
+  let timedOut = false
+  proc.onLine((l) => { out.push(l + '\n'); onOutput?.(l + '\n') })
+  proc.onStderr((t) => { err.push(t); onOutput?.(t) })
   proc.end()
   onKill?.(() => proc.kill())
   const timer = setTimeout(() => { timedOut = true; proc.kill() }, timeoutMs)
   const code = await proc.done
   clearTimeout(timer)
-  return { code, stdout: full ? out : tail(out), stderr: tail(err), timedOut, durationMs: Date.now() - t0 }
+  return { code, ...bounded(out, err), timedOut, durationMs: Date.now() - t0 }
 }
 
-const tail = (s: string, n = 20000) => (s.length > n ? '…\n' + s.slice(-n) : s)
+// Teto de leitura de um comando (E4 · T16): o fim da saída (20 mil caracteres; 2 MB quando o chamador quer tudo).
+// Cortado: começa com "…" e o total lido vai em `cut`.
+const TAIL_MAX = 20000, FULL_MAX = 2 * 1024 * 1024
+type Buf = ReturnType<typeof tailBuffer>
+const shown = (b: Buf) => (b.cut ? '…\n' + b.kept() : b.kept())
+const bounded = (out: Buf, err: Buf): Pick<CmdResult, 'stdout' | 'stderr' | 'cut'> => ({
+  stdout: shown(out), stderr: shown(err), ...(out.cut || err.cut ? { cut: { stdout: out.total, stderr: err.total } } : {})
+})
 
 /** Envia anexos para a VPS (pasta .volitt/anexos do projeto) e devolve os caminhos remotos. */
 export async function uploadFiles(c: Connection, cwd: string, files: string[]): Promise<string[]> {
@@ -347,12 +384,13 @@ export async function runCli(c: Connection, a: AgentDef, args: string[], timeout
   return new Promise((res) => {
     let child: ChildProcessWithoutNullStreams
     try { child = spawnFile(path, args, { cwd: homedir(), windowsHide: true }) } catch (e: any) { return res({ code: -1, stdout: '', stderr: String(e?.message ?? e), timedOut: false, durationMs: Date.now() - t0 }) }
-    let out = '', err = '', timedOut = false
+    const out = tailBuffer(FULL_MAX), err = tailBuffer(TAIL_MAX)
+    let timedOut = false
     const timer = setTimeout(() => { timedOut = true; child.kill() }, timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', (d) => { out += d })
-    child.stderr.setEncoding('utf8').on('data', (d) => { err += d })
-    child.on('error', (e) => { clearTimeout(timer); res({ code: -1, stdout: out, stderr: err + e.message, timedOut, durationMs: Date.now() - t0 }) })
-    child.on('close', (code) => { clearTimeout(timer); res({ code, stdout: out, stderr: err, timedOut, durationMs: Date.now() - t0 }) })
+    child.stdout.setEncoding('utf8').on('data', (d) => out.push(d))
+    child.stderr.setEncoding('utf8').on('data', (d) => err.push(d))
+    child.on('error', (e) => { clearTimeout(timer); err.push(e.message); res({ code: -1, ...bounded(out, err), timedOut, durationMs: Date.now() - t0 }) })
+    child.on('close', (code) => { clearTimeout(timer); res({ code, ...bounded(out, err), timedOut, durationMs: Date.now() - t0 }) })
     child.stdin.end()
   })
 }
@@ -373,21 +411,39 @@ function runOnce(path: string, args: string[], stdin: string | null, timeoutMs =
   return new Promise((res) => {
     let child: ChildProcessWithoutNullStreams
     try { child = spawnFile(path, args, { cwd: tmpdir(), windowsHide: true }) } catch { return res(null) }
-    let out = ""
+    // Título e resumo usam o começo da resposta: o resto não fica na memória.
+    const out = headBuffer(64 * 1024)
     const timer = setTimeout(() => { child.kill(); res(null) }, timeoutMs)
-    child.stdout.setEncoding("utf8").on("data", (d) => { out += d })
+    child.stdout.setEncoding("utf8").on("data", (d) => out.push(d))
     child.on("error", () => { clearTimeout(timer); res(null) })
-    child.on("close", (code) => { clearTimeout(timer); res(code === 0 ? out : null) })
+    child.on("close", (code) => { clearTimeout(timer); res(code === 0 ? out.kept() : null) })
     child.stdin.on("error", () => {})
     child.stdin.end(stdin ?? "")
   })
 }
 
-/** Pergunta única ao modelo mais leve, com esforço baixo, da primeira CLI disponível (Claude, Codex, Antigravity, Gemini). Sem sessão salva quando a CLI permite. */
-async function askCheap(system: string, text: string, max: number): Promise<string | null> {
+/** CLIs que servem de auxiliar (título, resumo, sugestão), na ordem de tentativa. */
+export const HELPERS = ['claude', 'codex', 'agy', 'gemini'] as const
+export type Helper = (typeof HELPERS)[number]
+
+/**
+ * Auxiliares que podem receber o texto (E4 · T18): só os da lista (as CLIs que a conversa já usa, nesta máquina),
+ * na ordem fixa, e só os encontrados. O agy recebe o texto como argumento: por .cmd/.bat iria por um shell, então
+ * fica de fora (o app usa o texto local). Sem lista: todos, para pedidos feitos pela pessoa (sugestão de modelos).
+ */
+export function pickHelpers(allowed: readonly string[] | undefined, paths: Partial<Record<Helper, string | null>>): { cmd: Helper; path: string }[] {
+  return HELPERS.filter((h) => !allowed || allowed.includes(h)).flatMap((cmd) => {
+    const path = paths[cmd]
+    if (!path || (cmd === 'agy' && /\.(cmd|bat)$/i.test(path))) return []
+    return [{ cmd, path }]
+  })
+}
+
+/** Pergunta única ao modelo mais leve, com esforço baixo, da primeira CLI disponível entre as permitidas. Sem sessão salva quando a CLI permite. */
+async function askCheap(system: string, text: string, max: number, allowed?: readonly string[]): Promise<string | null> {
   const body = text.slice(-8000)
   const both = `${system}\n\n${body}`
-  const tries: [string, (p: string) => Promise<string | null>][] = [
+  const tries: [Helper, (p: string) => Promise<string | null>][] = [
     ['claude', (p) => runOnce(p, ['-p', '--model', 'haiku', '--effort', 'low', '--no-session-persistence', '--output-format', 'text', '--system-prompt', system], body)],
     ['codex', async (p) => {
       const outFile = join(tmpdir(), `volitt-${Date.now()}.txt`)
@@ -398,24 +454,24 @@ async function askCheap(system: string, text: string, max: number): Promise<stri
     // gemini costuma ser .cmd (shell): o texto vai pela entrada padrão, não como argumento.
     ['gemini', (p) => runOnce(p, ['-m', 'gemini-2.5-flash', '-p', 'Siga as instruções da entrada.'], both)]
   ]
-  for (const [cmd, run] of tries) {
-    if (process.env.VOLITT_CHEAP && process.env.VOLITT_CHEAP !== cmd) continue // só para testar cada CLI isoladamente
-    const path = await resolveLocal(cmd)
-    if (!path) continue
-    const t = (await run(path))?.trim()
+  const want = HELPERS.filter((h) => (!allowed || allowed.includes(h)) && (!process.env.VOLITT_CHEAP || process.env.VOLITT_CHEAP === h)) // VOLITT_CHEAP: testar cada CLI isoladamente
+  const paths: Partial<Record<Helper, string | null>> = {}
+  for (const h of want) paths[h] = await resolveLocal(h)
+  for (const { cmd, path } of pickHelpers(want, paths)) {
+    const t = (await tries.find(([c]) => c === cmd)![1](path))?.trim()
     if (t) return t.slice(0, max)
   }
   return null
 }
 
 /** Título curto (2 a 6 palavras). */
-export async function makeTitle(text: string): Promise<string | null> {
-  const t = await askCheap(TITLE_PROMPT(), text, 400)
+export async function makeTitle(text: string, allowed?: readonly string[]): Promise<string | null> {
+  const t = await askCheap(TITLE_PROMPT(), text, 400, allowed)
   return t?.split('\n')[0]?.replace(/^["'“”*#\s]+|["'“”*.\s]+$/g, '').slice(0, 60) || null
 }
 
 /** Resumo de uma conversa para a memória do projeto. */
-export const makeSummary = (text: string) => askCheap(SUMMARY_PROMPT(), text, 900)
+export const makeSummary = (text: string, allowed?: readonly string[]) => askCheap(SUMMARY_PROMPT(), text, 900, allowed)
 
 const SUGGEST_PROMPT = 'Você escolhe modelo e esforço para os dois agentes de programação de um projeto. Pese custo e dificuldade: trabalho simples e repetitivo pede modelo rápido e esforço baixo; arquitetura, bugs difíceis ou código grande pedem modelo forte e esforço alto. O coordenador revisa e planeja; o outro implementa. Use só ids que aparecem nas listas (effort vazio se o modelo não tiver esforço). Responda só com JSON, sem texto fora dele: {"a":{"model":"id","effort":"id"},"b":{"model":"id","effort":"id"},"porque":"uma frase curta em português"}'
 

@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "L4",
+  "class": "local",
+  "expect": "change",
+  "title": "CSV com aspas",
+  "objective": "Em src/csv.mjs, `parseRow` divide a linha em toda vírgula. Faça a função aceitar campos entre aspas, que podem conter vírgulas, e aspas duplicadas dentro deles (\"\") como uma aspa literal. Exemplo: a,\"b, c\",\"d \"\"e\"\"\" vira [\"a\", \"b, c\", 'd \"e\"']. Campos sem aspas continuam com os espaços das pontas removidos.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Campos entre aspas podem ter vírgulas e aspas duplicadas"
+    },
+    {
+      "id": "c2",
+      "text": "Campos sem aspas continuam aparados nas pontas"
+    }
+  ],
+  "rubric": "Mudança restrita a src/csv.mjs; sem biblioteca nova.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

@@ -286,7 +286,7 @@ In **Team** mode you write a goal. The coordinator plans, the implementer edits,
 <summary><b>Projects</b></summary>
 <br>
 
-A project holds the folder (local or remote), instructions for the agents, a "done when" criterion, a test command with a timeout, the maximum number of Team rounds, the default team, and saved tasks. Conversations inside a project share a memory of short summaries.
+A project holds the folder (local or remote), instructions for the agents, a "done when" criterion, a test command with a timeout, the maximum number of Team rounds, and the default team. Conversations inside a project share a memory of short summaries.
 
 Use **Suggest models with AI** to let a light model read the project (name, instructions, root files, README) and choose model and effort for each side.
 

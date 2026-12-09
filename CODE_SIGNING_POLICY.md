@@ -4,7 +4,19 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 ## What gets signed
 
-Only the Windows installer (`Volitt-Setup-<version>.exe`) built from this repository by the [Release workflow](.github/workflows/release.yml). Every binary is built from source on GitHub Actions; nothing built on a personal machine is signed.
+Two files built from this repository by the [Release workflow](.github/workflows/release.yml):
+
+- the app executable (`Volitt.exe`), signed before it is packaged, because it is what the installer and every update install;
+- the Windows installer (`Volitt-Setup-<version>.exe`).
+
+Every binary is built from source on GitHub Actions; nothing built on a personal machine is signed. Before a draft release is created, the workflow checks that both signatures are valid and come from the expected certificate, and that each update package matches its `RELEASES` line (`scripts/verify-release.ts`).
+
+## Channels
+
+- **Stable** (`vX.Y.Z` tags): the workflow stops if signing is not configured. A maintainer publishes the draft by hand.
+- **Rehearsal** (`vX.Y.Z-ensaio.N` tags): may be unsigned, is marked as a pre-release and is never served by the app's update check.
+
+The installed app also checks the update it downloaded: if the new `Volitt.exe` is not signed by the same certificate as the running one, it is not offered and its folder is set aside (nothing is deleted).
 
 ## Team
 

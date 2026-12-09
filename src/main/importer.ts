@@ -4,11 +4,21 @@ import { createReadStream, existsSync, readdirSync, readFileSync, statSync } fro
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { ImportConv, ImportMsg, ImportProject, ImportScan } from '../shared/types'
+import type { ImportConv, ImportMsg, ImportProject, ImportResult, ImportScan } from '../shared/types'
 import { pbStrings } from './protobuf'
 
-const H = homedir()
-const LA = process.env.LOCALAPPDATA ?? join(H, 'AppData', 'Local')
+let H = homedir()
+let LA = process.env.LOCALAPPDATA ?? join(H, 'AppData', 'Local')
+/** Raízes onde os outros apps guardam conversas. Os testes apontam para pastas sintéticas; null volta ao padrão. */
+export function setImportRoots(r: { home: string; localAppData?: string } | null) {
+  H = r?.home ?? homedir()
+  LA = r?.localAppData ?? process.env.LOCALAPPDATA ?? join(H, 'AppData', 'Local')
+}
+/** Contagem do que foi lido: linhas reconhecidas e ilegíveis, para dizer se o formato é conhecido. */
+interface Tally { origin: string | null; lines: number; bad: number; recognized: number }
+const tally = (): Tally => ({ origin: null, lines: 0, bad: 0, recognized: 0 })
+const formatOf = (t: Tally): ImportResult['format'] =>
+  !t.origin ? 'ausente' : !t.recognized ? 'desconhecido' : t.bad ? 'parcial' : 'ok'
 const safe = <T>(f: () => T, d: T): T => { try { return f() } catch { return d } }
 const ls = (d: string) => safe(() => readdirSync(d), [] as string[])
 // Pastas que o próprio Volitt (ou testes) criou não entram na lista.
@@ -65,19 +75,24 @@ async function scanClaude(): Promise<ImportConv[]> {
     if (!cwd || noise(cwd) || !first) continue
     const t = titles.get(id)
     if (t?.archived) continue
-    out.push({ source: 'claude', id, title: clip(t?.title ?? first.replace(/\s+/g, ' ').trim(), 80), cwd, updatedAt: safe(() => statSync(file).mtimeMs, 0) })
+    out.push({ source: 'claude', id, title: clip(t?.title ?? first.replace(/\s+/g, ' ').trim(), 80), cwd, updatedAt: safe(() => statSync(file).mtimeMs, 0), origin: file })
   }
   return out
 }
 
-async function claudeMessages(id: string): Promise<ImportMsg[]> {
+async function claudeMessages(id: string, tl: Tally): Promise<ImportMsg[]> {
   const root = join(H, '.claude', 'projects')
   const dir = ls(root).find((d) => existsSync(join(root, d, id + '.jsonl')))
   if (!dir) return []
+  tl.origin = join(root, dir, id + '.jsonl')
   const msgs: ImportMsg[] = []
-  await eachLine(join(root, dir, id + '.jsonl'), (l) => {
+  await eachLine(tl.origin, (l) => {
+    if (!l.trim()) return
+    tl.lines++
     const j = parse(l)
-    if (!j || j.isSidechain || j.isMeta || (j.type !== 'user' && j.type !== 'assistant')) return
+    if (!j || typeof j !== 'object') { tl.bad++; return }
+    if (typeof j.type === 'string') tl.recognized++
+    if (j.isSidechain || j.isMeta || (j.type !== 'user' && j.type !== 'assistant')) return
     const t = claudeText(j.message?.content).trim()
     if (!t || (j.type === 'user' && claudeSystemish(t))) return
     const from = j.type === 'user' ? 'user' : 'agent', ts = Date.parse(j.timestamp) || 0
@@ -130,19 +145,25 @@ async function scanCodex(): Promise<{ conversations: ImportConv[]; projects: Imp
     let cwd = ''
     await eachLine(file, (l) => { const j = parse(l); if (j?.type === 'session_meta') cwd = j.payload?.cwd ?? ''; return false })
     if (noise(cwd)) continue
-    conversations.push({ source: 'codex', id, title: clip(name, 80), cwd, updatedAt: at || safe(() => statSync(file).mtimeMs, 0), project: projectOf(id, cwd) })
+    conversations.push({ source: 'codex', id, title: clip(name, 80), cwd, updatedAt: at || safe(() => statSync(file).mtimeMs, 0), project: projectOf(id, cwd), origin: file })
   }
   return { conversations, projects }
 }
 
-async function codexMessages(id: string): Promise<ImportMsg[]> {
+async function codexMessages(id: string, tl: Tally): Promise<ImportMsg[]> {
   const file = codexRollouts().get(id)
   if (!file) return []
+  tl.origin = file
   const msgs: ImportMsg[] = []
   await eachLine(file, (l) => {
-    // Filtro barato antes do JSON: arquivos enormes, só interessam as mensagens.
+    if (!l.trim()) return
+    tl.lines++
+    // Filtro barato antes do JSON: arquivos enormes, só interessam as mensagens. Linha que nem começa como objeto é ilegível.
+    if (!l.startsWith('{')) { tl.bad++; return }
+    if (l.startsWith('{"timestamp"')) tl.recognized++
     if (!l.startsWith('{"timestamp"') || !l.slice(0, 200).includes('"response_item"') || !l.slice(0, 300).includes('"payload":{"type":"message"')) return
     const j = parse(l), p = j?.payload
+    if (!j) { tl.bad++; return }
     if (!p || (p.role !== 'user' && p.role !== 'assistant')) return
     const t = (p.content ?? []).map((c: any) => c.text ?? '').join('\n').trim()
     // Contexto que o Codex injeta como "user" (AGENTS.md, ambiente, página aberta) não é conversa.
@@ -154,9 +175,13 @@ async function codexMessages(id: string): Promise<ImportMsg[]> {
   return msgs
 }
 
-/** Banco SQLite só para leitura (node:sqlite do Electron); null se não abrir. */
+/** Banco SQLite só para leitura (node:sqlite do Electron); null se não abrir. Nunca grava nem cria arquivo ao lado. */
 function openDb(file: string): any {
-  try { if (!existsSync(file)) return null; const { DatabaseSync } = require('node:sqlite'); return new DatabaseSync(file, { readOnly: true }) } catch { return null }
+  try {
+    if (!existsSync(file)) return null
+    const mod = (process as any).getBuiltinModule?.('node:sqlite') ?? (typeof require === 'function' ? require('node:sqlite') : null)
+    return mod ? new mod.DatabaseSync(file, { readOnly: true }) : null
+  } catch { return null }
 }
 
 /** Resumos das conversas do app Antigravity (título, pasta, data). */
@@ -180,20 +205,24 @@ function agySummaries(dir: string): Map<string, { title: string; cwd: string; up
 
 const appDir = () => join(H, '.gemini', 'antigravity', 'conversations')
 
-function agyAppMessages(id: string, limit = Infinity): ImportMsg[] {
+function agyAppMessages(id: string, limit = Infinity, tl: Tally = tally()): ImportMsg[] {
   if (!/^[\w-]+$/.test(id)) return []
-  const db = openDb(join(appDir(), `${id}.db`))
+  const file = join(appDir(), `${id}.db`)
+  if (!existsSync(file)) return []
+  tl.origin = file
+  const db = openDb(file)
   if (!db) return []
   const msgs: ImportMsg[] = []
   try {
     for (const r of db.prepare('select step_type as t, step_payload as p from steps where step_type in (14, 15) order by idx').all() as any[]) {
-      const strs = r.p ? pbStrings(new Uint8Array(r.p)) : null
+      tl.lines++; tl.recognized++
+      const strs = r.p ? safe(() => pbStrings(new Uint8Array(r.p)), null) : null
       const text = strs?.find(([p]) => p === (r.t === 14 ? '.19.2' : '.20.1'))?.[1]?.trim()
-      if (!text) continue
+      if (!text) { tl.bad++; continue }
       msgs.push({ from: r.t === 14 ? 'user' : 'agent', text, ts: 0 })
       if (msgs.length >= limit) break
     }
-  } catch { /* conversa ilegível */ } finally { db.close() }
+  } catch { /* esquema desconhecido: nada reconhecido */ } finally { db.close() }
   return msgs
 }
 
@@ -203,7 +232,7 @@ function scanAgyApp(): ImportConv[] {
   return readdirSync(appDir()).filter((n) => n.endsWith('.db')).map((n) => {
     const id = n.slice(0, -3), meta = sums.get(id)
     const title = meta?.title || agyAppMessages(id, 1)[0]?.text || 'Sem título'
-    return { source: 'agy-app' as const, id, title: clip(title.replace(/\s+/g, ' '), 80), cwd: meta?.cwd ?? '', updatedAt: meta?.updatedAt || statSync(join(appDir(), n)).mtimeMs }
+    return { source: 'agy-app' as const, id, title: clip(title.replace(/\s+/g, ' '), 80), cwd: meta?.cwd ?? '', updatedAt: meta?.updatedAt || statSync(join(appDir(), n)).mtimeMs, origin: join(appDir(), n) }
   })
 }
 
@@ -215,11 +244,15 @@ export async function scanImports(): Promise<ImportScan> {
   return { projects: codex.projects, conversations: [...claude, ...codex.conversations, ...app].sort((a, b) => b.updatedAt - a.updatedAt) }
 }
 
-/** Histórico para mostrar no Volitt (as últimas 300 mensagens). */
-export async function importMessages(source: ImportConv['source'], id: string): Promise<ImportMsg[]> {
-  const m = source === 'claude' ? await claudeMessages(id) : source === 'codex' ? await codexMessages(id) : agyAppMessages(id)
+/**
+ * Histórico para mostrar no Volitt (as últimas 300 mensagens), com a origem lida e se o formato foi reconhecido.
+ * Só leitura: a origem nunca é alterada, nem quando o formato é desconhecido.
+ */
+export async function importMessages(source: ImportConv['source'], id: string): Promise<ImportResult> {
+  const tl = tally()
+  const m = await (source === 'claude' ? claudeMessages(id, tl) : source === 'codex' ? codexMessages(id, tl) : Promise.resolve(agyAppMessages(id, Infinity, tl))).catch(() => [] as ImportMsg[])
   // Conversas que começaram no Volitt levam contexto de bastidor junto do texto do usuário: fica só o que ele digitou.
   const own = 'Mensagem do usuário para você:\n'
   for (const x of m) if (x.from === 'user' && x.text.includes(own)) x.text = x.text.slice(x.text.lastIndexOf(own) + own.length)
-  return m.slice(-300)
+  return { msgs: m.slice(-300), format: formatOf(tl), skipped: tl.bad, origin: tl.origin }
 }

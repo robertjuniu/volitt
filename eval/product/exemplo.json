@@ -1,0 +1,342 @@
+{
+ "format": "volitt.product-research",
+ "v": 1,
+ "ficticio": true,
+ "startedAt": "2026-12-01",
+ "followUpDays": 14,
+ "participants": [
+  {
+   "id": "P01",
+   "status": "concluiu",
+   "consent": {
+    "session": true,
+    "notes": true,
+    "followUp": true,
+    "date": "2026-12-01",
+    "withdrawn": false
+   },
+   "profile": {
+    "clis": 2,
+    "reviewHabit": "sempre"
+   },
+   "discovery": {
+    "lastSwitchShown": true,
+    "frequencyRecalled": "semanal",
+    "evidenceObserved": true,
+    "prefersTerminal": false
+   },
+   "trials": [
+    {
+     "tool": "volitt",
+     "task": "T1",
+     "position": 1,
+     "correctDecision": true,
+     "secondsToDecision": 210,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    },
+    {
+     "tool": "habitual",
+     "task": "T2",
+     "position": 2,
+     "correctDecision": false,
+     "secondsToDecision": 380,
+     "neededHelp": false,
+     "falseAccept": true,
+     "identifiedAuthor": true,
+     "identifiedCheckState": false,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    }
+   ],
+   "followUp": {
+    "days": 14,
+    "returnedUnprompted": true,
+    "realTasks": 5,
+    "modes": [
+     "solo",
+     "equipe"
+    ],
+    "valueReported": "revisao",
+    "concreteReviewSaving": true,
+    "abandonReason": null,
+    "setupCostOverBenefit": false,
+    "willingnessToPay": "talvez"
+   }
+  },
+  {
+   "id": "P02",
+   "status": "concluiu",
+   "consent": {
+    "session": true,
+    "notes": true,
+    "followUp": true,
+    "date": "2026-12-01",
+    "withdrawn": false
+   },
+   "profile": {
+    "clis": 1,
+    "reviewHabit": "as_vezes"
+   },
+   "discovery": {
+    "lastSwitchShown": true,
+    "frequencyRecalled": "diaria",
+    "evidenceObserved": false,
+    "prefersTerminal": true
+   },
+   "trials": [
+    {
+     "tool": "habitual",
+     "task": "T1",
+     "position": 1,
+     "correctDecision": true,
+     "secondsToDecision": 300,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    },
+    {
+     "tool": "volitt",
+     "task": "T2",
+     "position": 2,
+     "correctDecision": true,
+     "secondsToDecision": 190,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    }
+   ],
+   "followUp": {
+    "days": 14,
+    "returnedUnprompted": true,
+    "realTasks": 3,
+    "modes": [
+     "sessoes"
+    ],
+    "valueReported": "organizacao",
+    "concreteReviewSaving": false,
+    "abandonReason": null,
+    "setupCostOverBenefit": false,
+    "willingnessToPay": "nao"
+   }
+  },
+  {
+   "id": "P03",
+   "status": "concluiu",
+   "consent": {
+    "session": true,
+    "notes": true,
+    "followUp": true,
+    "date": "2026-12-01",
+    "withdrawn": false
+   },
+   "profile": {
+    "clis": 3,
+    "reviewHabit": "raro"
+   },
+   "discovery": {
+    "lastSwitchShown": false,
+    "frequencyRecalled": "mensal",
+    "evidenceObserved": false,
+    "prefersTerminal": true
+   },
+   "trials": [
+    {
+     "tool": "volitt",
+     "task": "T2",
+     "position": 1,
+     "correctDecision": false,
+     "secondsToDecision": 420,
+     "neededHelp": true,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": false,
+     "understoodDataDestinations": false,
+     "gaveUp": false
+    },
+    {
+     "tool": "habitual",
+     "task": "T1",
+     "position": 2,
+     "correctDecision": true,
+     "secondsToDecision": 260,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    }
+   ],
+   "followUp": {
+    "days": 14,
+    "returnedUnprompted": false,
+    "realTasks": 0,
+    "modes": [],
+    "valueReported": "nenhum",
+    "concreteReviewSaving": false,
+    "abandonReason": "prefere_habitual",
+    "setupCostOverBenefit": true,
+    "willingnessToPay": "nao"
+   }
+  },
+  {
+   "id": "P04",
+   "status": "concluiu",
+   "consent": {
+    "session": true,
+    "notes": true,
+    "followUp": false,
+    "date": "2026-12-01",
+    "withdrawn": false
+   },
+   "profile": {
+    "clis": 2,
+    "reviewHabit": "sempre"
+   },
+   "discovery": {
+    "lastSwitchShown": true,
+    "frequencyRecalled": "semanal",
+    "evidenceObserved": true,
+    "prefersTerminal": false
+   },
+   "trials": [
+    {
+     "tool": "habitual",
+     "task": "T2",
+     "position": 1,
+     "correctDecision": true,
+     "secondsToDecision": 350,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    },
+    {
+     "tool": "volitt",
+     "task": "T1",
+     "position": 2,
+     "correctDecision": true,
+     "secondsToDecision": 240,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    }
+   ],
+   "followUp": null
+  },
+  {
+   "id": "P05",
+   "status": "retirou_consentimento",
+   "consent": {
+    "session": true,
+    "notes": true,
+    "followUp": true,
+    "date": "2026-12-01",
+    "withdrawn": true
+   },
+   "profile": {
+    "clis": 1,
+    "reviewHabit": "as_vezes"
+   },
+   "discovery": null,
+   "trials": [],
+   "followUp": null
+  },
+  {
+   "id": "P06",
+   "status": "desistiu_na_sessao",
+   "consent": {
+    "session": true,
+    "notes": true,
+    "followUp": true,
+    "date": "2026-12-01",
+    "withdrawn": false
+   },
+   "profile": {
+    "clis": 1,
+    "reviewHabit": "raro"
+   },
+   "discovery": {
+    "lastSwitchShown": true,
+    "frequencyRecalled": "rara",
+    "evidenceObserved": false,
+    "prefersTerminal": false
+   },
+   "trials": [
+    {
+     "tool": "volitt",
+     "task": "T1",
+     "position": 1,
+     "correctDecision": null,
+     "secondsToDecision": null,
+     "neededHelp": true,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": false,
+     "understoodDataDestinations": null,
+     "gaveUp": true
+    },
+    {
+     "tool": "habitual",
+     "task": "T2",
+     "position": 2,
+     "correctDecision": true,
+     "secondsToDecision": 310,
+     "neededHelp": false,
+     "falseAccept": false,
+     "identifiedAuthor": true,
+     "identifiedCheckState": true,
+     "understoodDataDestinations": true,
+     "gaveUp": false
+    }
+   ],
+   "followUp": {
+    "days": 14,
+    "returnedUnprompted": true,
+    "realTasks": 2,
+    "modes": [
+     "equipe"
+    ],
+    "valueReported": "ambos",
+    "concreteReviewSaving": true,
+    "abandonReason": null,
+    "setupCostOverBenefit": false,
+    "willingnessToPay": "sim"
+   }
+  },
+  {
+   "id": "P07",
+   "status": "nao_compareceu",
+   "consent": {
+    "session": false,
+    "notes": false,
+    "followUp": false,
+    "date": null,
+    "withdrawn": false
+   },
+   "profile": {
+    "clis": 2,
+    "reviewHabit": "sempre"
+   },
+   "discovery": null,
+   "trials": [],
+   "followUp": null
+  }
+ ]
+}

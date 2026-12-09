@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Bot, Gauge, Paperclip, Plus, Shield, Square, Users, X, Zap } from 'lucide-react'
+import { ArrowRightLeft, Bot, Gauge, Paperclip, Plus, SearchCheck, Shield, Square, UserCheck, Users, X, Zap } from 'lucide-react'
 import { t } from '../../shared/i18n'
 import { forwardRef, Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { capabilitiesFor, modelLabel } from '../../main/adapters'
@@ -76,6 +76,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
     { id: 'a', label: '/a', hint: t('Falar só com {name}', { name: agentOf(0)?.name ?? t('o agente A') }) },
     { id: 'b', label: '/b', hint: t('Falar só com {name}', { name: agentOf(1)?.name ?? t('o agente B') }) },
     { id: 'trocar', label: '/trocar', hint: t('Trocar papéis') },
+    { id: 'revisao', label: '/revisao', hint: t('Ligar ou desligar a revisão automática da Equipe') },
     { id: 'modelo', label: '/modelo', hint: t('Escolher o modelo') },
     { id: 'esforco', label: '/esforco', hint: t('Escolher o esforço') },
     { id: 'modo', label: '/modo', hint: t('Permissões') },
@@ -150,7 +151,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
   const target = conv.target
   const names = [agentOf(0)?.name ?? 'A', agentOf(1)?.name ?? 'B']
   const placeholder = target === 'team'
-    ? t('Objetivo para a equipe')
+    ? (conv.autoReview === false ? t('Objetivo para a implementadora') : t('Objetivo para a equipe'))
     : t('Mensagem para {name}', { name: names[target] })
   const usage = agent && p.connection ? state.usage[usageKey(p.connection.id, agent.id)] : undefined
   const maxUtil = usage?.windows?.reduce((m, w) => Math.max(m, w.utilization ?? 0), 0)
@@ -213,6 +214,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
           )}
           {target === 'team' && (
             <button className="icon-btn" title={t('Trocar papéis')} aria-label={t('Trocar papéis')} onClick={() => p.onCommand('trocar')}><ArrowRightLeft size={15} /></button>
+          )}
+          {target === 'team' && (
+            // Revisão automática (E5 · T22): desligada, a implementadora recebe o objetivo e você confere (segunda opinião no cartão).
+            // Nome acessível fixo ("Revisão automática") com o estado visível dentro dele: pressionado = revisão ligada.
+            <button className="ctl" aria-pressed={conv.autoReview !== false} onClick={() => p.onCommand('revisao')}
+              aria-label={t('Revisão automática: {estado}', { estado: conv.autoReview === false ? t('Você confere') : t('Com revisão') })}
+              title={conv.autoReview === false ? t('Só a implementadora trabalha; o teste roda e você confere. Clique para a coordenadora planejar e revisar.') : t('A coordenadora planeja e revisa cada rodada. Clique para você conferir sozinho (pode pedir uma segunda opinião no cartão).')}>
+              {conv.autoReview === false ? <UserCheck size={14} /> : <SearchCheck size={14} />}
+              <span className="val">{conv.autoReview === false ? t('Você confere') : t('Com revisão')}</span>
+            </button>
           )}
 
           <button className="ctl" {...ctl('model')} title={caps.modelNote && t(caps.modelNote)}><Bot size={14} /><span className="val">{label(models, pane.model, t('Modelo padrão'), modelLabel)}</span></button>

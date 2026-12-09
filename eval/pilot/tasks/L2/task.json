@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "L2",
+  "class": "local",
+  "expect": "change",
+  "title": "Segundos na duração",
+  "objective": "Em src/duration.mjs, `parseDuration` só aceita horas (h) e minutos (m). Acrescente segundos (s): \"45s\" e \"1h2m3s\" devem funcionar, sozinhos ou combinados com h e m. Texto inválido continua gerando erro.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Segundos (s) funcionam sozinhos e combinados com h e m"
+    },
+    {
+      "id": "c2",
+      "text": "Texto inválido continua gerando erro"
+    }
+  ],
+  "rubric": "Mudança restrita a src/duration.mjs; sem regra especial só para o caso do exemplo.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

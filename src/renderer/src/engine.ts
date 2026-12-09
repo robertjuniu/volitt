@@ -1,11 +1,22 @@
 import { useCallback, useRef, useState } from 'react'
 import { capabilitiesFor, modelLabel } from '../../main/adapters'
-import type { AgentDef, AgentEvent, CmdResult, Connection, RunResult } from '../../shared/types'
+import type { AgentDef, AgentEvent, Connection, RunResult, RunUsage, UsageSnapshot } from '../../shared/types'
 import { getLang, t } from '../../shared/i18n'
 import {
+  artifactRefs, canAskOpinion, candidateChange, canConfirm, canExtend, checkable, observedChange, parseReview, readCheckConfig, roundsAllowed, taskDeadline, testFilesIn, vetoes,
+  type Brief, type CheckRecord, type CheckRunResult, type ConfigProblem, type Criterion, type ReviewRecord, type TaskReason, type TaskState, type TeamTask
+} from '../../shared/acceptance'
+import { applyTaskEvent, nextEvent, OPEN_STATES, pendingCorrections, type Applied, type TaskEvent, type TaskEventBody } from '../../shared/task-events'
+import { candidatePaths, summarize, type Candidate, type Snapshot } from '../../shared/candidate'
+import { usageOf, type CallRecord, type CallRole, type CallStatus } from '../../shared/manifest'
+import { reviewAccess, type ReviewAccessRefusal } from '../../shared/review-access'
+import { checkEvidence, reviewPrompt } from '../../shared/review-package'
+import {
   api, mapConv, mapMsg, mapPane, uid, usageKey,
-  type AppState, type Conversation, type Msg, type Pane, type PaneCfg, type Part, type Profile
+  type AppState, type Conversation, type Msg, type Pane, type PaneCfg, type Part
 } from './state'
+// task-view também importa deste módulo; de lá só vem uma função, usada na hora da chamada (sem uso no carregamento).
+import { taskReasonText } from './task-view'
 
 export type PaneStatus = 'idle' | 'thinking' | 'writing' | 'tool' | 'perm' | 'error' | 'done'
 export interface Runtime { status: PaneStatus; runId?: string; startedAt?: number }
@@ -75,6 +86,74 @@ export function modelId(s: AppState, agentId: string, pane: PaneCfg): string | u
 }
 
 const textOf = (m: Msg) => m.parts.map((x) => (x.k === 'text' ? x.text : '')).join('\n').trim()
+
+/**
+ * Esforço que vai para a CLI (E4 · T19): só um que o modelo escolhido oferece. Indisponível (Gemini, ACP, modelo sem
+ * esse esforço) não é enviado: a CLI usa o padrão dela. A escolha manual suportada vai como está.
+ */
+export function effortFor(s: AppState, agent: AgentDef, pane: PaneCfg): string | undefined {
+  if (!pane.effort || slugEfforts(s, agent.id, pane.model)) return undefined
+  const caps = capabilitiesFor(agent.kind)
+  if (caps.effortUnavailable || s.modelEfforts[agent.id]?.slug) return undefined
+  const byModel = pane.model ? s.modelEfforts[agent.id]?.map[pane.model] : undefined
+  if (byModel) return byModel.includes(pane.effort) ? pane.effort : undefined
+  return caps.efforts.some((e) => e.id === pane.effort) ? pane.effort : undefined
+}
+
+/**
+ * CLIs auxiliares (título, resumo) que a conversa permite (E4 · T18): só as que ela já usa, e só numa conexão local.
+ * Por SSH, o texto da conversa não vai para uma CLI desta máquina. Lista vazia: o app usa o texto local.
+ */
+export function helpersFor(s: AppState, c: Conversation): string[] {
+  if (s.connections.find((x) => x.id === c.connectionId)?.kind !== 'local') return []
+  const out: string[] = []
+  for (const p of c.panes) {
+    const a = s.agents.find((x) => x.id === p.agentId)
+    const h = !a ? null : a.kind === 'acp' ? (/(^|[\\/])agy(\.(exe|cmd|bat))?$/i.test(a.command) ? 'agy' : null) : a.kind === 'plain' ? null : a.kind
+    if (h && !out.includes(h)) out.push(h)
+  }
+  return out
+}
+
+const oneLine = (x: string, n: number) => { const v = x.replace(/\s+/g, ' ').trim(); return v.length > n ? v.slice(0, n) + '…' : v }
+
+/** Resumo sem modelo (E4 · T18): o último pedido e o começo da última resposta. */
+export function localSummary(c: Conversation): string {
+  const msgs = c.panes.flatMap((p) => p.messages).filter((m) => (m.from === 'user' || m.from === 'agent') && textOf(m)).sort((a, b) => a.ts - b.ts)
+  const user = msgs.filter((m) => m.from === 'user').at(-1), agent = msgs.filter((m) => m.from === 'agent').at(-1)
+  return [user && `${t('Pedido')}: ${oneLine(textOf(user), 200)}`, agent && `${t('Resposta')}: ${oneLine(textOf(agent), 300)}`].filter(Boolean).join('\n')
+}
+
+const TASK_WORD: Partial<Record<TaskState, string>> = {
+  verified: 'verificada', test_passed: 'teste passou, aguardando conferência', delivered: 'entregue, aguardando conferência',
+  answered: 'respondida sem alteração', vetoed: 'vetada pelo teste', pending: 'pendente', confirmed: 'confirmada por você'
+}
+/** Resumo sem modelo de uma tarefa da Equipe, para a memória do projeto: objetivo, situação, motivo da pendência e alterações. */
+export function taskSummary(x: TeamTask): string {
+  const why = taskReasonText(x.reason, x.note)
+  return [`${t('Tarefa em equipe')}: ${oneLine(x.goal, 200)}`, `${t('Situação')}: ${t(TASK_WORD[x.state] ?? 'pendente')}`,
+    why && `${t('Motivo')}: ${oneLine(why, 300)}`,
+    x.diffStat && `${t('Alterações')}: ${oneLine(x.diffStat.split('\n').slice(0, 3).join('; '), 200)}`].filter(Boolean).join('\n')
+}
+
+/** Pasta da escritora de uma conversa, para comparar inícios da Equipe (o processo principal confere de novo, com o caminho real). */
+function writerFolder(c: Conversation) {
+  const p = (c.panes[(1 - c.coordinator) as 0 | 1].cwd ?? c.path).replace(/\\/g, '/').replace(/\/+$/, '')
+  return `${c.connectionId}|${api.platform === 'win32' ? p.toLowerCase() : p}`
+}
+const overlaps = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/')
+
+/** SHA-256 do prompt, para o manifesto; sem a API de cripto, null (não informado). */
+async function sha256(text: string): Promise<string | null> {
+  try {
+    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  } catch { return null }
+}
+const bytes = (x: string) => new TextEncoder().encode(x).length
+
+/** O que uma chamada deixa para o registro da tarefa (o motor da Equipe completa ordem, papel e rodada). */
+export type CallMeta = Omit<CallRecord, 'n' | 'role' | 'round' | 'retry'>
 
 /** Conversa inteira em texto (os dois lados, em ordem), para resumos. */
 export function conversationText(s: AppState, c: Conversation) {
@@ -157,17 +236,52 @@ export interface SendOpts { modeOverride?: string; userText?: string; from?: Msg
   /** Junta o que foi dito do outro lado e a memória do projeto (mensagens do usuário fora da Equipe). */
   share?: boolean
   /** Passo do próprio ciclo da Equipe: nunca entra na fila. */
-  team?: boolean }
+  team?: boolean
+  /** Sessão nova só para este passo (revisão da Equipe): não retoma nem substitui a sessão do painel. */
+  fresh?: boolean
+  /** Fim do tempo total da tarefa (epoch ms, E4 · T19): o executor recebe o que falta e interrompe no prazo. */
+  deadlineAt?: number
+  /** Registro da chamada (E4 · T17), chamado antes de send devolver. */
+  onCall?: (c: CallMeta) => void
+  /** Tarefa da Equipe que faz a chamada (E5 · T23): o main guarda a etiqueta com a execução. */
+  task?: { id: string; role: CallRole; revision: number } }
+
+/** Execução que seguiu no main enquanto a tela recarregava (E5 · T23). */
+type ActiveRun = Awaited<ReturnType<typeof api.agentActive>>[number]
+
+/** Resultado de um envio: na Equipe, o modelo liberado na conta vem em modelFallback (sem reenvio automático). */
+export type SendResult = RunResult & { tools?: ToolRun[]; modelFallback?: string }
+
+/** Por que a coordenadora não trabalha sozinha nesta combinação (matriz de permissões, E3 · T13). */
+export function reviewAccessText(r: ReviewAccessRefusal): string {
+  if (r === 'no_read_only_mode') return t('este CLI não tem modo só leitura garantido')
+  if (r === 'transport_unverified') return t('o modo só leitura ainda não foi conferido por SSH')
+  if (r === 'platform_unverified') return t('o modo só leitura só foi conferido no Windows')
+  return t('agente não encontrado')
+}
+
+/** Início da Equipe: um só ciclo por conversa. Repetir a mesma intenção devolve o ciclo em andamento; outro objetivo entra na fila. */
+/** busy: outra conversa roda a Equipe na mesma pasta (taskId é o dela); nada começou aqui. */
+export interface TeamStart { status: 'started' | 'running' | 'queued' | 'busy'; taskId: string }
+interface TeamRun { taskId: string; goal: string; cancelled: boolean; folder: string }
+
 
 export function useEngine(stateRef: React.MutableRefObject<AppState | null>, update: (fn: (s: AppState) => AppState) => void) {
   const [runtime, setRuntime] = useState<Record<string, Runtime>>({})
   const [team, setTeam] = useState<Record<string, { phase: string; round: number }>>({})
-  const cancelled = useRef(new Set<string>())
-  // Conversas com o ciclo da Equipe rodando: as mensagens na fila vão junto da próxima etapa, não num turno à parte.
-  const teamActive = useRef(new Set<string>())
+  // Ciclo da Equipe de cada conversa, reservado antes do primeiro await: as mensagens na fila vão junto da próxima
+  // etapa, não num turno à parte, e o Parar cancela só este ciclo.
+  const teamRuns = useRef(new Map<string, TeamRun>())
+  // Tarefas com o teste rodando a pedido do usuário, depois da entrega.
+  const [laterChecks, setLaterChecks] = useState<Record<string, true>>({})
   const runIds = useRef<Record<string, string>>({})
   // Teste do projeto rodando em cada conversa (id para o Parar conseguir interrompê-lo).
   const shellRuns = useRef<Record<string, string>>({})
+  // Resumo da conversa (E4 · T18): só a resposta do pedido mais recente vale (uma atrasada não vence a nova).
+  const summarySeq = useRef(new Map<string, number>())
+  // Chamadas auxiliares (título, resumo) por conversa: o registro da tarefa conta as feitas durante ela.
+  const helperCalls = useRef(new Map<string, number>())
+  const countHelper = (convId: string) => helperCalls.current.set(convId, (helperCalls.current.get(convId) ?? 0) + 1)
 
   const setRt = useCallback((k: string, r: Partial<Runtime> | null) =>
     setRuntime((rt) => { const n = { ...rt }; if (r === null) delete n[k]; else n[k] = { ...(rt[k] ?? { status: 'idle' }), ...r } as Runtime; return n }), [])
@@ -176,7 +290,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     update((s) => mapPane(s, convId, idx, (p) => ({ ...p, messages: [...p.messages, msg] }))), [update])
 
   /** Envia uma mensagem para um dos painéis e acompanha o streaming. */
-  const send = useCallback(async (convId: string, idx: 0 | 1, prompt: string, o: SendOpts = {}): Promise<RunResult & { tools?: ToolRun[] }> => {
+  const send = useCallback(async (convId: string, idx: 0 | 1, prompt: string, o: SendOpts = {}): Promise<SendResult> => {
     const s = stateRef.current!
     const conv = s.conversations.find((c) => c.id === convId)!
     const pane = conv.panes[idx]
@@ -185,7 +299,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const k = paneKey(convId, idx)
     // Agente ocupado: a mensagem do usuário entra na fila e é entregue quando ele terminar o passo atual.
     // Equipe rodando: a mensagem também espera, mesmo com o lado parado entre etapas (teste, diff), para não rodar junto com o ciclo.
-    if ((runIds.current[k] || (teamActive.current.has(convId) && !o.team)) && (o.from ?? 'user') === 'user') {
+    if ((runIds.current[k] || (teamRuns.current.has(convId) && !o.team)) && (o.from ?? 'user') === 'user') {
       appendMsg(convId, idx, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], status: 'queued', files: o.attachments })
       return { ok: true, text: '' }
     }
@@ -216,7 +330,8 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const seen = seenMarks(s, conv, idx)
     const markSeen = () => { if (o.share && !slash) update((st) => mapPane(st, convId, idx, (p) => ({ ...p,
       peerSeenAt: Math.max(p.peerSeenAt ?? 0, seen.peerSeenAt), memSeenAt: Math.max(p.memSeenAt ?? 0, seen.memSeenAt) }))) }
-    if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }] })
+    // O anexo fica registrado na mensagem (E7 · T29): é assim que a limpeza sabe que ele está em uso.
+    if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], ...(o.attachments?.length ? { files: o.attachments } : {}) })
     const replyId = uid()
     appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
     // Primeira mensagem dá nome à conversa.
@@ -229,19 +344,22 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const tools = new Map<string, ToolRun>()
     let queue: AgentEvent[] = []
     let frame = 0
+    // Número do último evento recebido (E5 · T23): gravado na resposta para a tela recarregada continuar dali.
+    let seqQ = 0
     const flush = () => {
       frame = 0
       const evs = queue; queue = []
+      const upTo = seqQ
       if (!evs.length) return
       update((st) => {
         let next = mapPane(st, convId, idx, (p) => {
           let np = p
           for (const ev of evs) {
             np = mapMsg(np, replyId, (m) => applyEvent(m, ev, runId))
-            if (ev.t === 'session') np = { ...np, sessionId: ev.sessionId, sessionKey: sk }
+            if (ev.t === 'session' && !o.fresh) np = { ...np, sessionId: ev.sessionId, sessionKey: sk }
             if (ev.t === 'usage' && ev.run?.context) np = { ...np, ctx: { used: ev.run.context, window: ev.run.contextWindow } }
           }
-          return np
+          return upTo ? mapMsg(np, replyId, (m) => ({ ...m, runSeq: upTo })) : np
         })
         for (const ev of evs) {
           const uk = usageKey(connection.id, agent.id)
@@ -266,12 +384,21 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
       setRuntime((rt) => ({ ...rt, [k]: { ...(rt[k] ?? { status: 'idle' }), status: evs.reduce((st, ev) => statusFrom(ev, st), rt[k]?.status ?? 'thinking') } }))
     }
 
+    // Registro da chamada (E4 · T17): o que foi pedido, o que a CLI informou, tempos e tamanhos; nunca o texto.
+    const model = o.modelOverride ?? modelId(s, agent.id, pane), effort = effortFor(s, agent, pane)
+    const startedAt = Date.now(), t0 = performance.now(), hash = o.onCall ? sha256(full) : null
+    let seenModel: string | undefined, plan: UsageSnapshot['plan'] | undefined, usage: RunUsage | undefined, errKind: string | undefined
     const res = await api.run({
       runId, paneKey: k, connection, agent, cwd: pane.cwd ?? conv.path, prompt: full, ensureDir: conv.scratch,
-      model: o.modelOverride ?? modelId(s, agent.id, pane), effort: slugEfforts(s, agent.id, pane.model) ? undefined : pane.effort || undefined, mode: (o.modeOverride ?? pane.mode) || undefined,
-      sessionId: pane.sessionKey === sk ? pane.sessionId : undefined,
-      attachments: o.attachments
-    }, (ev) => {
+      model, effort, mode: (o.modeOverride ?? pane.mode) || undefined,
+      sessionId: !o.fresh && pane.sessionKey === sk ? pane.sessionId : undefined,
+      attachments: o.attachments, msgId: replyId, ...(o.task ? { task: o.task } : {}),
+      ...(o.deadlineAt ? { deadlineMs: Math.max(1, Math.round(o.deadlineAt - Date.now())) } : {})
+    }, (ev, seq) => {
+      if (seq) seqQ = seq
+      if (ev.t === 'session') { seenModel = ev.model ?? seenModel; plan = ev.plan ?? plan }
+      if (ev.t === 'usage' && ev.run) usage = ev.run
+      if (ev.t === 'error' && ev.kind) errKind = ev.kind
       if (ev.t === 'tool' && ev.id !== '__log') {
         const o = tools.get(ev.id)
         tools.set(ev.id, { title: ev.title || o?.title || '', detail: ev.detail ?? o?.detail, output: ev.output ?? o?.output, status: ev.status })
@@ -287,7 +414,26 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     if (runIds.current[k] === runId) delete runIds.current[k]
     // O modelo do config do CLI pode não existir na conta (ex.: Codex com ChatGPT): troca uma vez por um modelo liberado.
     const alt = stateRef.current?.learnedModels[agent.id]?.[0]
-    if (!res.ok && !res.stopped && !pane.model && !o.modelOverride && alt && /model_not_found|model is not supported|not in .*catalog|unknown model/i.test(res.error ?? '')) {
+    const unavailable = !res.ok && !res.stopped && !res.uncertain && !pane.model && !o.modelOverride && !!alt && /model_not_found|model is not supported|not in .*catalog|unknown model/i.test(res.error ?? '')
+    if (o.onCall) {
+      const status: CallStatus = res.ok ? 'ok' : res.stopped ? 'stopped' : res.endedBy === 'deadline' ? 'deadline' : res.uncertain ? 'uncertain' : 'error'
+      o.onCall({
+        agentKind: agent.kind, transport: connection.kind === 'ssh' ? 'ssh' : 'local',
+        model: { requested: model ?? null, observed: seenModel ?? null }, effort: { requested: effort ?? null, observed: null },
+        auth: plan ?? null, promptHash: await hash, promptBytes: bytes(full), outputBytes: bytes(res.text ?? ''),
+        startedAt, durationMs: Math.max(0, Math.round(performance.now() - t0)), ...(res.waitMs ? { waitMs: res.waitMs } : {}),
+        usage: usageOf(agent.kind, usage),
+        status, cause: status === 'ok' || status === 'stopped' ? null : unavailable ? 'model_unavailable' : status === 'error' ? (errKind ?? 'other') : status
+      })
+    }
+    // Na Equipe, o app não reenvia sozinho: devolve o modelo liberado e o ciclo decide, dentro do orçamento (E4 · T19).
+    let modelFallback: string | undefined
+    if (unavailable && o.team) {
+      modelFallback = alt!.id
+      update((st) => mapPane(st, convId, idx, (p) => ({ ...p, model: alt!.id })))
+      appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [{ k: 'text', text: t('Modelo do CLI indisponível na conta. Usando {model}.', { model: alt!.label }) }], status: 'done' })
+    }
+    if (unavailable && !o.team && alt) {
       update((st) => mapPane(st, convId, idx, (p) => ({ ...p, model: alt.id, messages: p.messages.filter((m) => m.id !== replyId) })))
       appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts: [{ k: 'text', text: t('Modelo do CLI indisponível na conta. Usando {model}.', { model: alt.label }) }], status: 'done' })
       // A nova tentativa já leva o contexto em `full`; se ela der certo, ele conta como visto.
@@ -297,23 +443,29 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     }
     setRt(k, { status: res.ok ? 'done' : res.stopped ? 'idle' : 'error', runId: undefined })
     // Primeira resposta: troca o título provisório por um resumo curto (se o usuário não renomeou antes).
+    // Na Equipe, nenhum título ou resumo por modelo (E4 · T18): o ciclo grava um resumo local no fim.
     const cv = stateRef.current?.conversations.find((c) => c.id === convId)
-    if (res.ok && cv?.profileId) rememberConversation(convId)
+    if (res.ok && cv?.profileId && !o.team) rememberConversation(convId)
     refreshUsage(connection, agent)
     // Codex não diz o contexto no exec: vem do arquivo da sessão (só local).
     const sid = stateRef.current?.conversations.find((c) => c.id === convId)?.panes[idx].sessionId
     if (res.ok && agent.kind === 'codex' && connection.kind === 'local' && sid) api.codexContext(sid).then((r) => {
       if (r) update((st) => mapPane(st, convId, idx, (p) => ({ ...p, ctx: { used: r.context, window: r.contextWindow } })))
     })
-    if (!teamActive.current.has(convId)) flushQueued(convId, idx)
-    if (res.ok && cv?.autoTitle) {
+    if (!teamRuns.current.has(convId)) flushQueued(convId, idx)
+    if (res.ok && cv?.autoTitle && !o.team) {
       const provisional = cv.title
       update((st) => mapConv(st, convId, (c) => ({ ...c, autoTitle: false })))
-      api.makeTitle(`Usuário: ${o.userText ?? prompt}\n\nResposta: ${res.text.slice(0, 1500)}`).then((t) => {
-        if (t) update((st) => mapConv(st, convId, (c) => (c.title === provisional ? { ...c, title: t } : c)))
-      })
+      // Só com as CLIs que a conversa já usa, nesta máquina; sem nenhuma, fica o título local (o começo da mensagem).
+      const helpers = helpersFor(stateRef.current!, cv)
+      if (helpers.length) {
+        countHelper(convId)
+        api.makeTitle(`Usuário: ${o.userText ?? prompt}\n\nResposta: ${res.text.slice(0, 1500)}`, helpers).then((t) => {
+          if (t) update((st) => mapConv(st, convId, (c) => (c.title === provisional ? { ...c, title: t } : c)))
+        }).catch(() => {})
+      }
     }
-    return { ...res, tools: [...tools.values()] }
+    return { ...res, tools: [...tools.values()], ...(modelFallback ? { modelFallback } : {}) }
   }, [stateRef, update, appendMsg, setRt])
   const sendRef = useRef(send)
   sendRef.current = send
@@ -334,19 +486,33 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     if (windows) update((st) => ({ ...st, usage: { ...st.usage, [usageKey(c.id, a.id)]: { ...st.usage[usageKey(c.id, a.id)], windows, plan: 'subscription', updatedAt: Date.now() } } }))
   }).catch(() => {})
 
-  /** Atualiza o resumo desta conversa na memória do projeto (Claude Haiku, em segundo plano). */
-  const rememberConversation = (convId: string) => {
-    const c = stateRef.current?.conversations.find((x) => x.id === convId)
-    if (!c?.profileId) return
-    const transcript = conversationText(stateRef.current!, c).slice(-6000)
-    api.makeSummary(transcript).then((summary) => {
-      if (summary) update((st) => ({ ...st, profiles: st.profiles.map((p) => (p.id !== c.profileId ? p
-        : { ...p, memory: [...(p.memory ?? []).filter((m) => m.convId !== convId), { convId, title: st.conversations.find((x) => x.id === convId)?.title ?? c.title, summary, updatedAt: Date.now() }] })) }))
+  /**
+   * Atualiza o resumo desta conversa na memória do projeto, em segundo plano (E4 · T18). Só a resposta do pedido mais
+   * recente vale, e só enquanto a conversa existir. O modelo auxiliar é uma CLI que a conversa já usa, nesta máquina;
+   * sem nenhuma (SSH, agy por .cmd) ou sem resposta, vale o texto local. `local`: grava direto, sem modelo.
+   */
+  const rememberConversation = (convId: string, local?: string) => {
+    const s = stateRef.current
+    const c = s?.conversations.find((x) => x.id === convId)
+    if (!s || !c?.profileId) return
+    const seq = (summarySeq.current.get(convId) ?? 0) + 1
+    summarySeq.current.set(convId, seq)
+    const fallback = local ?? localSummary(c)
+    const write = (summary: string) => update((st) => {
+      const cv = st.conversations.find((x) => x.id === convId)
+      if (summarySeq.current.get(convId) !== seq || !cv || !summary) return st
+      return { ...st, profiles: st.profiles.map((p) => (p.id !== c.profileId ? p
+        : { ...p, memory: [...(p.memory ?? []).filter((m) => m.convId !== convId), { convId, title: cv.title, summary, updatedAt: Date.now() }] })) }
     })
+    const helpers = local ? [] : helpersFor(s, c)
+    if (!helpers.length) return write(fallback)
+    countHelper(convId)
+    api.makeSummary(conversationText(s, c).slice(-6000), helpers).then((summary) => write(summary || fallback), () => write(fallback))
   }
 
   const stop = useCallback((convId: string) => {
-    cancelled.current.add(convId)
+    const run = teamRuns.current.get(convId)
+    if (run) run.cancelled = true
     for (const idx of [0, 1] as const) { const r = runIds.current[paneKey(convId, idx)]; if (r) api.stop(r) }
     const sh = shellRuns.current[convId]; if (sh) api.stopShell(sh)
   }, [])
@@ -361,137 +527,743 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
   const appMsg = useCallback((convId: string, idx: 0 | 1, parts: Part[], error?: string) =>
     appendMsg(convId, idx, { id: uid(), from: 'app', ts: Date.now(), parts, status: error ? 'error' : 'done', error: error ? { message: error } : undefined }), [appendMsg])
 
-  const runCheck = useCallback(async (convId: string, idx: 0 | 1, profile: Profile): Promise<CmdResult> => {
-    const s = stateRef.current!
-    const conv = s.conversations.find((c) => c.id === convId)!
-    const connection = s.connections.find((c) => c.id === conv.connectionId)!
+  /** Grava uma tarefa da conversa (por id), sem tocar nas outras. */
+  const putTask = useCallback((convId: string, task: TeamTask) =>
+    update((s) => mapConv(s, convId, (c) => ({ ...c, tasks: (c.tasks ?? []).some((x) => x.id === task.id) ? c.tasks!.map((x) => (x.id === task.id ? task : x)) : [...(c.tasks ?? []), task] }))), [update])
+
+  /**
+   * Roda o teste do projeto pelo processo principal, na pasta e com a configuração congeladas para a tarefa.
+   * O resultado é um fato do executor (origem host) ligado à revisão; também vira um evento na Atividade.
+   */
+  const runCheck = useCallback(async (convId: string, idx: 0 | 1, f: { command: string; timeoutSec: number; authId?: string; cwd: string; connectionId: string; base?: Snapshot; expect?: string }, revision: number, later = false): Promise<CheckRecord> => {
+    const connection = stateRef.current?.connections.find((c) => c.id === f.connectionId)
     const k = paneKey(convId, idx)
-    setRt(k, { status: 'tool' })
-    const sid = uid(); shellRuns.current[convId] = sid
-    const r = await api.shell(connection, conv.panes[idx].cwd ?? conv.path, profile.testCommand, profile.testTimeoutSec || 600, undefined, sid)
-    if (shellRuns.current[convId] === sid) delete shellRuns.current[convId]
-    setRt(k, { status: 'idle' })
-    const ok = r.code === 0 && !r.timedOut
-    appMsg(convId, idx, [{ k: 'check', ok, durationMs: r.durationMs,
-      title: r.timedOut ? t('Teste excedeu {s}s · {cmd}', { s: profile.testTimeoutSec, cmd: profile.testCommand }) : ok ? t('Teste passou · {cmd}', { cmd: profile.testCommand }) : t('Teste falhou (código {code}) · {cmd}', { code: r.code ?? '', cmd: profile.testCommand }),
-      output: (r.stdout + (r.stderr ? `\n--- stderr ---\n${r.stderr}` : '')).trim() }])
-    return r
+    let r: CheckRunResult
+    if (!connection || connection.kind !== 'local' || api.platform !== 'win32') r = { status: 'not_run', reason: 'unsupported' }
+    else if (!f.authId) r = { status: 'not_run', reason: 'not_authorized' }
+    else {
+      setRt(k, { status: 'tool' })
+      const sid = uid(); shellRuns.current[convId] = sid
+      // Com a foto da tarefa, o teste fica preso ao candidato entregue (o processo principal confere antes e depois).
+      try { r = (await api.checkRun({ authId: f.authId, cwd: f.cwd, stopId: sid, base: f.base, expect: f.expect })) ?? { status: 'unknown', reason: 'error' } }
+      catch (e: any) { r = { status: 'unknown', reason: 'error', detail: String(e?.message ?? e) } }
+      finally { if (shellRuns.current[convId] === sid) delete shellRuns.current[convId]; setRt(k, { status: 'idle' }) }
+    }
+    const rec: CheckRecord = { status: r.status, reason: r.reason, origin: 'host', revision, command: r.command ?? f.command, cwd: r.cwd ?? f.cwd, timeoutSec: r.timeoutSec ?? f.timeoutSec,
+      exitCode: r.exitCode, durationMs: r.durationMs, output: r.output, detail: r.detail, later: later || undefined, candidate: r.candidate, at: Date.now() }
+    appMsg(convId, idx, [{ k: 'check', ok: rec.status === 'passed' ? true : vetoes(rec) ? false : undefined, durationMs: rec.durationMs ?? 0, title: checkTitle(rec), output: rec.output ?? rec.detail ?? '' }])
+    return rec
   }, [stateRef, setRt, appMsg])
 
-  /** Fluxo em Equipe: coordenar → implementar → testar → revisar, com novas tentativas. */
-  const runTeam = async (convId: string, goal: string, attachments?: string[]) => {
-    teamActive.current.add(convId)
-    cancelled.current.delete(convId)
-    setTeam((t) => ({ ...t, [convId]: { phase: 'Coordenando', round: 0 } }))
-    try {
-      // Um lado ainda respondendo uma mensagem anterior: a Equipe começa quando ele terminar (Parar cancela a espera).
-      while (([0, 1] as const).some((i) => runIds.current[paneKey(convId, i)])) await new Promise((r) => setTimeout(r, 300))
-      if (cancelled.current.has(convId)) { setTeam((t) => { const n = { ...t }; delete n[convId]; return n }); return }
-      await runTeamLoop(convId, goal, attachments)
-    } finally {
-      teamActive.current.delete(convId)
-      for (const i of [0, 1] as const) flushQueued(convId, i)
+  // ---------- Tarefa como eventos (E5 · T20) ----------
+  // Cada mudança da tarefa é um evento aplicado por applyTaskEvent (as mesmas regras do processo principal e dos
+  // testes). Este mapa guarda a projeção mais nova de cada tarefa tocada nesta tela; o estado do app recebe a projeção
+  // a cada evento. Os eventos ficam numa lista por tarefa, para refazer a tarefa fora do React (replay).
+  const tasks = useRef(new Map<string, TeamTask>())
+  const taskLog = useRef(new Map<string, TaskEvent[]>())
+  const findTask = (convId: string, taskId: string) =>
+    tasks.current.get(taskId) ?? stateRef.current?.conversations.find((c) => c.id === convId)?.tasks?.find((x) => x.id === taskId)
+  /** Aplica um evento à tarefa e grava a projeção. Recusa não muda nada e volta com o motivo. */
+  const emit = (convId: string, taskId: string, body: TaskEventBody): Applied => {
+    const cur = body.type === 'start' ? undefined : findTask(convId, taskId)
+    const ev = nextEvent(cur, taskId, body, Date.now())
+    const r = applyTaskEvent(cur, ev)
+    if (!r.ok) {
+      if (r.problem !== 'duplicate') console.warn(`[volitt] evento da tarefa recusado: ${body.type} (${r.problem})`)
+      return r
     }
+    tasks.current.set(taskId, r.task!)
+    const log = taskLog.current.get(taskId) ?? []
+    log.push(ev)
+    taskLog.current.set(taskId, log)
+    putTask(convId, r.task!)
+    // Cópia no processo principal (E5 · T23): se a tela recarregar antes de gravar, a nova recebe a mais recente.
+    Promise.resolve(api.taskPut(convId, r.task!)).catch(() => {})
+    return r
   }
-  const runTeamLoop = async (convId: string, goal: string, attachments?: string[]) => {
+  const emitRef = useRef(emit)
+  emitRef.current = emit
+  /** Conferências do candidato, segundas opiniões e testes depois da entrega em andamento (um clique repetido não abre outro). */
+  const busyTasks = useRef(new Set<string>())
+  // Segundas opiniões em andamento (o cartão mostra a espera).
+  const [opinions, setOpinions] = useState<Record<string, true>>({})
+
+  /** Outra conversa já roda um ciclo na mesma pasta de escrita: o ciclo dela, se houver. */
+  const folderBusy = (convId: string, folder: string) =>
+    folder ? [...teamRuns.current].find(([id, r]) => id !== convId && r.folder && overlaps(r.folder, folder))?.[1] : undefined
+
+  /** Fluxo em Equipe: coordenar → implementar → testar → revisar, com novas tentativas. Solo: implementar → testar → você confere. */
+  const runTeam = (convId: string, goal: string, attachments?: string[]): Promise<TeamStart> => {
+    // Reserva antes do primeiro await: um segundo início nunca abre outro ciclo na mesma conversa.
+    const cur = teamRuns.current.get(convId)
+    if (cur) {
+      if (cur.goal.trim() === goal.trim()) return Promise.resolve({ status: 'running', taskId: cur.taskId })
+      // Outro objetivo durante a execução: a fila que já existe (vai para a coordenadora na próxima etapa).
+      const conv = stateRef.current?.conversations.find((c) => c.id === convId)
+      if (conv) send(convId, conv.coordinator, goal, { share: true, attachments })
+      return Promise.resolve({ status: 'queued', taskId: cur.taskId })
+    }
+    // Outra conversa já roda a Equipe na mesma pasta de escrita: recusa antes de qualquer chamada (T15). O objetivo
+    // fica na conversa, para reenviar depois; o processo principal ainda trava uma escritora por pasta (E3 · T13).
+    const conv = stateRef.current?.conversations.find((c) => c.id === convId)
+    const folder = conv ? writerFolder(conv) : ''
+    const other = folderBusy(convId, folder)
+    if (conv && other) {
+      const ci = conv.coordinator
+      appendMsg(convId, ci, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: goal }], files: attachments })
+      const why = t('Outra conversa já está rodando a Equipe nesta pasta. Espere ela terminar ou separe uma branch para a implementadora; o objetivo ficou aqui para reenviar.')
+      appMsg(convId, ci, [{ k: 'text', text: why }], why)
+      return Promise.resolve({ status: 'busy', taskId: other.taskId })
+    }
+    const run: TeamRun = { taskId: uid(), goal, cancelled: false, folder }
+    teamRuns.current.set(convId, run)
+    setTeam((t) => ({ ...t, [convId]: { phase: conv?.autoReview === false ? 'Implementando' : 'Coordenando', round: 0 } }))
+    return (async () => {
+      try {
+        // Um lado ainda respondendo uma mensagem anterior: a Equipe começa quando ele terminar (Parar cancela a espera).
+        while (([0, 1] as const).some((i) => runIds.current[paneKey(convId, i)])) await new Promise((r) => setTimeout(r, 300))
+        if (run.cancelled) { setTeam((t) => { const n = { ...t }; delete n[convId]; return n }); return { status: 'started' as const, taskId: run.taskId } }
+        await runTeamLoop(convId, run, attachments)
+      } finally {
+        // Libera uma vez, em qualquer fim (concluída, pendente, cancelada ou erro).
+        if (teamRuns.current.get(convId) === run) teamRuns.current.delete(convId)
+        for (const i of [0, 1] as const) flushQueued(convId, i)
+      }
+      return { status: 'started' as const, taskId: run.taskId }
+    })()
+  }
+
+  /**
+   * Contexto de um ciclo numa conversa: nomes e papéis do início, acesso da coordenadora pela matriz, e os passos com
+   * efeito (chamada com orçamento, teste, parada). `step` aplica um evento à tarefa do ciclo; recusado, nada muda.
+   */
+  const cycle = (convId: string, run: TeamRun, initial?: TeamTask) => {
     const s0 = stateRef.current!
     const conv0 = s0.conversations.find((c) => c.id === convId)!
     const profile = s0.profiles.find((p) => p.id === conv0.profileId)
     const ci = conv0.coordinator, ii = (1 - ci) as 0 | 1
     const name = (i: 0 | 1) => s0.agents.find((a) => a.id === conv0.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
     const coordKind = s0.agents.find((a) => a.id === conv0.panes[ci].agentId)?.kind
-    // Um escritor por pasta: a coordenadora trabalha sem poder editar.
-    const readOnly = coordKind === 'claude' ? 'dontAsk' : coordKind === 'codex' ? 'read-only' : coordKind === 'gemini' ? 'default'
-      : conv0.panes[ci].mode === 'volitt-bypass' ? '' : undefined
-    const maxRounds = Math.max(1, profile?.maxRounds || 3)
+    // Uma escritora por pasta (E3 · T13): a coordenadora só planeja e revisa sozinha numa combinação da matriz de
+    // permissões (CLI com modo só leitura conhecido, Windows local). Fora dela, não roda sozinha: a pessoa confere.
+    const conn0 = s0.connections.find((c) => c.id === conv0.connectionId)
+    const access = reviewAccess({ kind: coordKind, connection: conn0?.kind, platform: api.platform })
     const ctx = [profile?.instructions && `Instruções do projeto:\n${profile.instructions}`, profile?.criteria && `Critério de conclusão:\n${profile.criteria}`].filter(Boolean).join('\n\n')
     const phase = (p: string, round = 0) => setTeam((t) => ({ ...t, [convId]: { phase: p, round } }))
+    const clearPhase = () => setTeam((t) => { const n = { ...t }; delete n[convId]; return n })
     const halt = (reason: string, error = true) => {
       for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: reason }], error ? reason : undefined)
-      setTeam((t) => { const n = { ...t }; delete n[convId]; return n })
+      clearPhase()
     }
-    const aborted = () => cancelled.current.has(convId)
-    const failed = (r: RunResult, who: string) => r.stopped || aborted() ? t('Execução em equipe cancelada.') : `${t('Pausado: {who} não concluiu a etapa.', { who })} ${r.error ?? ''}`.trim()
-    /** Para o ciclo: cancelado pelo usuário vira aviso; falha de verdade, erro. */
-    const stopWith = (r: RunResult, who: string) => halt(failed(r, who), !(r.stopped || aborted()))
+    const aborted = () => run.cancelled
     // Os prompts da equipe são fixos em português (o app lê os blocos JSON); em inglês, pede as respostas em inglês.
     const inLang = getLang() === 'en' ? 'Write everything for the user and for the other AI in English.' : ''
-
-    update((s) => mapConv(s, convId, (c) => ({ ...c, ...(c.title === 'Nova conversa' ? { title: goal.slice(0, 60), autoTitle: true } : {}) })))
-    for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: t('Equipe: {c} coordena, {i} implementa', { c: name(ci), i: name(ii) }) }])
-
-    phase('Coordenando')
-    const plan = await send(convId, ci, [
-      `Você é a COORDENADORA E REVISORA de uma equipe de duas IAs no app Volitt. A outra IA (${name(ii)}) é a IMPLEMENTADORA: ela trabalha na pasta do projeto e faz as mudanças. Você não edita arquivos, mas pode lê-los.`,
-      `Objetivo do usuário:\n${goal}`, ctx, inLang,
-      'Seja breve. Escreva para a implementadora só o necessário: numa tarefa simples, uma instrução curta basta; detalhe apenas tarefas grandes. Não repita o objetivo nem explique o processo. Termine com este bloco, em JSON válido:',
-      '```handoff\n{"objetivo": "...", "instrucoes": ["..."], "criterios": ["como saber que terminou"]}\n```'
-    ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, userText: goal, attachments, team: true })
-    if (!plan.ok || aborted()) return stopWith(plan, name(ci))
-    let handoff = extractBlock(plan.text, 'handoff') ?? { objetivo: goal, instrucoes: [plan.text], criterios: [] }
-
-    let corrections: string[] = []
-    for (let round = 1; round <= maxRounds; round++) {
-      const task = formatHandoff(handoff, corrections)
-      appMsg(convId, ci, [{ k: 'handoff', dir: 'out', peer: name(ii), title: corrections.length ? t('Correções enviadas (rodada {n})', { n: round }) : t('Tarefa encaminhada'), body: task }])
-      phase('Implementando', round)
-      const impl = await send(convId, ii, [
-        `Você é a IMPLEMENTADORA de uma equipe de duas IAs no app Volitt. A coordenadora (${name(ci)}) enviou esta tarefa. Trabalhe na pasta atual.`,
-        task, ctx, inLang,
-        'Execute direto: não crie plano, não peça confirmação e não faça perguntas. Se algo for ambíguo, escolha a opção mais razoável. Responda curto, só com o que a tarefa pede.',
-        'Só se você alterou arquivos ou rodou comandos, acrescente no fim este bloco (o app o lê à parte; ele não conta como parte da resposta pedida):',
-        '```report\n{"alteracoes": ["arquivo: o que mudou"], "testes": ["o que rodou e o resultado"], "pendencias": []}\n```'
-      ].filter(Boolean).join('\n\n'), { from: 'peer', peer: name(ci), userText: task, team: true })
-      if (!impl.ok || aborted()) return stopWith(impl, name(ii))
-      const report = extractBlock(impl.text, 'report')
-
-      let check: CmdResult | undefined
-      if (profile?.testCommand) {
-        phase('Testando', round)
-        check = await runCheck(convId, ii, profile)
-        if (aborted()) return halt(t('Execução em equipe cancelada.'), false)
-      }
-      const diff = await gitDiff(stateRef.current!, convId)
-
-      phase('Revisando', round)
-      const evidence = [
-        `Resposta final da implementadora:\n${stripBlocks(impl.text).slice(-3000)}`,
-        report && `Relatório estruturado:\n${JSON.stringify(report, null, 2)}`,
-        formatTools(impl.tools ?? []),
-        check && `Teste configurado (${profile!.testCommand}): ${check.timedOut ? 'excedeu o tempo limite' : `código ${check.code}`}\n${(check.stdout + '\n' + check.stderr).trim().slice(-3000)}`,
-        diff && `Alterações na pasta (git):\n${diff}`
-      ].filter(Boolean).join('\n\n')
-      appMsg(convId, ii, [{ k: 'handoff', dir: 'out', peer: name(ci), title: t('Resultado devolvido para revisão'), body: report ? formatReport(report) : impl.text.slice(-1500) }])
-      const review = await send(convId, ci, [
-        `Revise o trabalho da implementadora (${name(ii)}) para o objetivo:\n${handoff.objetivo ?? goal}`,
-        `Critérios:\n${(handoff.criterios ?? []).map((c: string) => `- ${c}`).join('\n') || '(não definidos)'}`,
-        evidence, inLang,
-        'As saídas de ferramentas acima foram capturadas pelo app direto do CLI da implementadora: valem como evidência real. Aprove quando o objetivo foi atendido. Peça correção só se o resultado estiver errado ou incompleto; formato, ausência de relatório ou texto a mais nunca são motivo. Seja breve: no máximo 3 frases antes do bloco. Em "decisao", escreva exatamente "aprovado" ou "corrigir", mesmo respondendo em outro idioma. Termine com este bloco, em JSON válido:',
-        '```review\n{"decisao": "aprovado" ou "corrigir", "correcoes": ["..."], "evidencias": ["o que comprova a conclusão"]}\n```'
-      ].filter(Boolean).join('\n\n'), { modeOverride: readOnly, from: 'peer', peer: name(ii), userText: report ? formatReport(report) : t('Resultado da implementação recebido.'), team: true })
-      if (!review.ok || aborted()) return stopWith(review, name(ci))
-      const rv = extractBlock(review.text, 'review') ?? { decisao: /\bcorrigir\b/i.test(review.text) ? 'corrigir' : 'aprovado', correcoes: [], evidencias: [] }
-      const approved = /^(aprov|approv)/.test(String(rv.decisao).trim().toLowerCase()) && (!check || (check.code === 0 && !check.timedOut))
-
-      if (approved) {
-        const summary: Part = { k: 'summary', decision: t('Concluído na rodada {n}', { n: round }), items: [
-          { label: t('Decisão de {name}', { name: name(ci) }), values: [String(rv.decisao)] },
-          { label: t('Evidências'), values: rv.evidencias ?? [] },
-          { label: t('Alterações de {name}', { name: name(ii) }), values: report?.alteracoes ?? [] },
-          { label: t('Testes'), values: [...(report?.testes ?? []), ...(check ? [t('{cmd}: código {code}', { cmd: profile!.testCommand, code: check.code ?? '' })] : [])] },
-          { label: t('Pendências'), values: report?.pendencias ?? [] }
-        ].filter((i) => i.values.length) }
-        for (const i of [0, 1] as const) appMsg(convId, i, [summary])
-        setTeam((t) => { const n = { ...t }; delete n[convId]; return n })
-        return
-      }
-      corrections = [...(rv.correcoes ?? []), ...(check && check.code !== 0 ? [`O teste "${profile!.testCommand}" falhou (código ${check.code}). Saída final:\n${(check.stdout + check.stderr).slice(-1500)}`] : [])]
-      if (!corrections.length) corrections = ['A revisão pediu ajustes sem listar itens: confira a resposta da coordenadora.']
+    let task = initial as TeamTask
+    const helpers0 = helperCalls.current.get(convId) ?? 0, helpersBefore = initial?.helpers ?? 0
+    const helpers = () => helpersBefore + (helperCalls.current.get(convId) ?? 0) - helpers0
+    /** Aplica um evento à tarefa deste ciclo. Depois de cancelada ou encerrada, nada do ciclo é gravado nela. */
+    const step = (body: TaskEventBody) => {
+      const r = emit(convId, run.taskId, body)
+      if (r.ok) task = r.task!
+      return r.ok
     }
-    halt(t('Pausado: limite de {n} rodada(s) atingido sem aprovação. Revise os chats e envie novas instruções.', { n: maxRounds }))
+    /** Fim com cartão: a tarefa (já gravada) aparece na conversa e a memória do projeto recebe um resumo local. */
+    const card = () => {
+      appMsg(convId, ci, [{ k: 'task', taskId: task.id }])
+      clearPhase()
+      // Memória do projeto: um resumo local da tarefa, sem chamar modelo.
+      rememberConversation(convId, taskSummary(task))
+    }
+    const pend = (reason: TaskReason, note?: string) => { step({ type: 'halt', state: 'pending', reason, note, helpers: helpers() }); card() }
+    const cancel = () => { halt(t('Execução em equipe cancelada.'), false); step({ type: 'halt', state: 'cancelled' }) }
+    /**
+     * Para o ciclo: cancelado pelo usuário vira aviso. Orçamento ou prazo esgotado, resultado remoto perdido e falha
+     * de verdade viram pendência com a última revisão conhecida; nada é reenviado sozinho.
+     */
+    const stopWith = (r: SendResult & { budget?: 'budget_calls' | 'budget_time' }, who: string) => {
+      if (r.stopped || aborted()) return cancel()
+      const over = r.budget ?? (r.endedBy === 'deadline' ? 'budget_time' : undefined)
+      if (over) {
+        const minutes = task.config.teamMinutes ?? Math.round((task.budget?.totalMs ?? 0) / 60_000)
+        halt(over === 'budget_calls' ? t('Pausado: o limite de {n} chamadas desta tarefa foi atingido.', { n: task.budget?.maxCalls ?? 0 }) : t('Pausado: o tempo total da tarefa ({min} min) acabou.', { min: minutes }), false)
+        return pend(over)
+      }
+      if (r.uncertain) {
+        halt(t('Pausado: a conexão com {who} caiu e o resultado no servidor é desconhecido. Confira a pasta antes de pedir de novo.', { who }))
+        return pend('remote_unknown', r.error)
+      }
+      halt(`${t('Pausado: {who} não concluiu a etapa.', { who })} ${r.error ?? ''}`.trim())
+      pend('agent_failed', r.error)
+    }
+    /** Grava o registro de uma chamada na tarefa (ordem = quantas já houve). */
+    const record = (role: CallRole, round: number, retry: boolean) => (c: CallMeta) =>
+      step({ type: 'call', call: { ...c, n: (task.calls?.length ?? 0) + 1, role, round, ...(retry ? { retry: true } : {}) } })
+    /**
+     * Chamada de modelo da tarefa: confere o orçamento antes (chamadas e tempo), leva o prazo para o executor e
+     * registra o resultado. Modelo indisponível na conta: uma nova tentativa visível com o liberado, se couber.
+     */
+    const call = async (idx: 0 | 1, role: CallRole, round: number, prompt: string, opts: SendOpts): Promise<SendResult & { budget?: 'budget_calls' | 'budget_time' }> => {
+      let retry = false
+      for (;;) {
+        // O prazo deixa de fora a espera por permissão das chamadas anteriores (taskDeadline).
+        const b = task.budget!, deadlineAt = taskDeadline(task)!
+        const over = (task.calls?.length ?? 0) >= b.maxCalls ? 'budget_calls' as const : Date.now() >= deadlineAt ? 'budget_time' as const : undefined
+        if (over) return { ok: false, text: '', budget: over }
+        const r = await send(convId, idx, prompt, { ...opts, team: true, deadlineAt, task: { id: run.taskId, role, revision: round }, onCall: record(role, round, retry) })
+        if (!r.modelFallback || retry || aborted()) return r
+        retry = true
+        opts = { ...opts, modelOverride: r.modelFallback, silentUser: true }
+      }
+    }
+
+    /**
+     * Rodadas a partir da próxima revisão da tarefa: implementar → (teste) → (revisão) → decisão pelo contrato. Na tarefa
+     * solo e sem revisora autônoma, a rodada fecha sem parecer automático.
+     */
+    const rounds = async (handoff: Brief, corrections: string[], attachments?: string[]) => {
+      const solo = task.mode === 'solo' || !!task.noReviewer
+      const config = task.config
+      let lastSig = ''
+      for (let round = task.revision + 1; round <= roundsAllowed(task); round++) {
+        // Nova revisão: o parecer e o teste da anterior ficam só no histórico (rounds).
+        if (!step({ type: 'round', revision: round })) return
+        const brief = formatHandoff(handoff, corrections)
+        appMsg(convId, ci, [{ k: 'handoff', dir: 'out', peer: name(ii), title: corrections.length ? t('Correções enviadas (rodada {n})', { n: round }) : t('Tarefa encaminhada'), body: brief }])
+        phase('Implementando', round)
+        const impl = await call(ii, 'writer', round, [
+          `Você é a IMPLEMENTADORA de uma equipe de duas IAs no app Volitt. A coordenadora (${name(ci)}) enviou esta tarefa. Trabalhe na pasta atual.`,
+          brief, ctx, inLang,
+          'Execute direto: não crie plano, não peça confirmação e não faça perguntas. Se algo for ambíguo, escolha a opção mais razoável. Responda curto, só com o que a tarefa pede.',
+          'Só se você alterou arquivos ou rodou comandos, acrescente no fim este bloco (o app o lê à parte; ele não conta como parte da resposta pedida):',
+          '```report\n{"alteracoes": ["arquivo: o que mudou"], "testes": ["o que rodou e o resultado"], "pendencias": []}\n```'
+        ].filter(Boolean).join('\n\n'), { from: 'peer', peer: name(ci), userText: brief, attachments: round === 1 ? attachments : undefined })
+        if (!impl.ok || aborted()) return stopWith(impl, name(ii))
+        const report = extractBlock(impl.text, 'report')
+        const writerReport = { changes: strs(report?.alteracoes), tests: strs(report?.testes), pending: strs(report?.pendencias) }
+
+        // E2: o candidato (tudo o que mudou desde a foto, pelo conteúdo). Sem foto: o diff da pasta, como na E1.
+        const cand = task.base ? await captureCandidateOf(task.base) : null
+        // Conexão removida no meio do ciclo: nada é lido por ela (nem com a cópia do início).
+        const connNow = stateRef.current?.connections.find((c) => c.id === task.connectionId)
+        if (!cand && !connNow) {
+          const why = t('Conexão removida: escolha outra nas configurações.')
+          halt(why)
+          return pend('agent_failed', why)
+        }
+        const diff: DiffInfo = cand ? { ok: cand.ok, text: candidateText(cand), stat: cand.stat, paths: candidatePaths(cand) }
+          : await collectDiff(connNow!, task.cwd)
+        if (aborted()) return cancel()
+        const change = cand ? candidateChange(cand, { tools: impl.tools ?? [], reported: writerReport.changes })
+          : observedChange({ gitOk: diff.ok, diff: diff.text, tools: impl.tools ?? [], reported: writerReport.changes })
+        const digest = cand?.ok ? cand.digest : undefined
+        if (!step({ type: 'delivered', revision: round, change, diffStat: diff.stat || undefined, writerReport, candidate: cand ? summarize(cand) : undefined })) return
+
+        // O teste roda só quando há (ou pode haver) mudança: uma explicação não dispara o comando.
+        let check: CheckRecord
+        if (!config.command) check = { status: 'not_configured', origin: 'host', revision: round, at: Date.now() }
+        else if (change === 'no') check = { status: 'not_run', reason: 'no_change', origin: 'host', revision: round, command: config.command, at: Date.now() }
+        else {
+          phase('Testando', round)
+          check = await runCheck(convId, ii, { ...config, cwd: task.cwd, connectionId: task.connectionId, base: task.base, expect: digest }, round)
+          if (aborted()) return cancel()
+        }
+        if (!step({ type: 'check', revision: round, check })) return
+        const testFilesChanged = testFilesIn(diff.paths).length > 0
+
+        if (solo) {
+          // Fatos do host: teste que falha volta para a escritora; o resto fica para a pessoa conferir.
+          const sig = JSON.stringify([check.status, (check.output ?? '').slice(-1500), cand ? cand.digest : diff.text])
+          if (!step({ type: 'decide', revision: round, repeated: sig === lastSig, testFilesChanged, helpers: helpers() })) return
+          lastSig = sig
+          if (task.state === 'running') { corrections = pendingCorrections(task); continue }
+          return card()
+        }
+
+        phase('Revisando', round)
+        const tools = formatTools(impl.tools ?? [])
+        const ran = check.status !== 'not_configured' && !(check.status === 'not_run' && check.reason === 'no_change')
+        const refs = artifactRefs(round, { report: !!report, tools: !!tools, check: ran, diff: !!diff.text })
+        const evidence = [
+          `[impl-r${round}] Resposta final da implementadora:\n${stripBlocks(impl.text).slice(-3000)}`,
+          report && `[report-r${round}] Relato estruturado da implementadora (é o que ela diz, não é prova):\n${JSON.stringify(report, null, 2)}`,
+          tools && `[tools-r${round}] ${tools}`,
+          ran && `[check-r${round}] ${checkEvidence(check)}`,
+          diff.text && `[diff-r${round}] ${cand ? 'Alterações desta tarefa desde o início (git, identificadas pelo conteúdo; mudanças anteriores que a tarefa não tocou ficam fora)' : 'Alterações na pasta da implementadora (git, podem incluir mudanças anteriores à tarefa)'}:\n${diff.text}`
+        ].filter(Boolean).join('\n\n')
+        appMsg(convId, ii, [{ k: 'handoff', dir: 'out', peer: name(ci), title: t('Resultado devolvido para revisão'), body: report ? formatReport(report) : impl.text.slice(-1500) }])
+        const review = await call(ci, 'review', round, reviewPrompt({
+          head: `Revise o trabalho da implementadora (${name(ii)}) para o objetivo:\n${handoff.objetivo ?? task.goal}`,
+          criteria: task.criteria, refs, evidence, inLang, round
+        }), { modeOverride: access.ok ? access.mode : undefined, from: 'peer', peer: name(ii), userText: report ? formatReport(report) : t('Resultado da implementação recebido.'), fresh: true })
+        if (!review.ok || aborted()) return stopWith(review, name(ci))
+        // A revisora só lê: o conteúdo da pasta é lido de novo depois do parecer. Mudou, o parecer não vale (e o ciclo
+        // para antes de as mudanças entrarem na conta da escritora).
+        const after = cand && task.base ? await captureCandidateOf(task.base) : null
+        if (aborted()) return cancel()
+
+        const parsed = parseReview(review.text, { criteria: task.criteria.map((c) => c.id), artifacts: refs })
+        const rv: ReviewRecord = { ...parsed, revision: round, by: name(ci), at: Date.now(), candidate: digest }
+        if (!step({ type: 'review', revision: round, review: rv })) return
+        // Mesma revisão, mesma falha e mesma informação da rodada anterior: parar antes de gastar o saldo.
+        // Com candidato, a informação nova é o conteúdo (digest), não o texto do diff.
+        const sig = JSON.stringify([parsed.status === 'valid' ? parsed.findings : parsed.problem, check.status, (check.output ?? '').slice(-1500), cand ? cand.digest : diff.text])
+        if (!step({ type: 'decide', revision: round, repeated: sig === lastSig, testFilesChanged, helpers: helpers(),
+          afterReview: after ? (after.ok ? after.digest : null) : undefined, after: after ? summarize(after) : undefined })) return
+        lastSig = sig
+        if (task.state === 'running') { corrections = pendingCorrections(task); continue }
+        return card()
+      }
+      pend('round_limit')
+    }
+    return { conv0, profile, ci, ii, name, access, inLang, ctx, phase, clearPhase, halt, aborted, step, card, cancel, stopWith, call, rounds, task: () => task }
   }
 
-  return { runtime, team, send, stop, answer, runTeam, runCheck, appMsg }
+  const runTeamLoop = async (convId: string, run: TeamRun, attachments?: string[]) => {
+    const goal = run.goal
+    const c = cycle(convId, run)
+    const { conv0, profile, ci, ii, name, access } = c
+
+    // Valores antigos fora da faixa continuam salvos, mas a execução autônoma espera o ajuste (nada é despachado).
+    const { config, problems } = readCheckConfig(profile)
+    if (problems.length) return c.halt(configProblemText(problems))
+
+    // Tarefa solo (E5 · T22): a pessoa desligou a revisão automática. A coordenadora não planeja nem revisa; a pessoa
+    // confere e pode pedir uma segunda opinião no cartão.
+    const solo = conv0.autoReview === false
+    const reviewer = !solo && access.ok
+    // Congela tarefa, tentativa, pasta da implementadora, destino, configuração e orçamento antes do primeiro despacho.
+    // Orçamento (E4 · T19): 1 plano + 2 chamadas por rodada (só a escritora, sem revisora: 1 por rodada) e o tempo total
+    // do perfil. Nova tentativa de modelo conta e não aumenta o teto.
+    const now = Date.now()
+    const budget = { maxCalls: reviewer ? 1 + 2 * config.maxRounds : config.maxRounds, totalMs: config.teamMinutes * 60_000, deadlineAt: now + config.teamMinutes * 60_000 }
+    // Título local (o começo do objetivo): na Equipe, nenhum título por modelo (E4 · T18).
+    update((s) => mapConv(s, convId, (cv) => (cv.title === 'Nova conversa' ? { ...cv, title: goal.slice(0, 60), autoTitle: false } : cv)))
+    // Uma tarefa nova torna as anteriores em aberto só histórico.
+    for (const x of stateRef.current?.conversations.find((cv) => cv.id === convId)?.tasks ?? []) {
+      const cur = findTask(convId, x.id)
+      if (cur && OPEN_STATES.has(cur.state)) emit(convId, x.id, { type: 'superseded' })
+    }
+    c.step({ type: 'start', task: {
+      id: run.taskId, goal, attempt: 1, createdAt: now, writer: name(ii), reviewer: name(ci), cwd: conv0.panes[ii].cwd ?? conv0.path,
+      connectionId: conv0.connectionId, profileId: profile?.id, config: { ...config, authId: config.command ? profile?.checkAuthId : undefined }, budget,
+      ...(solo ? { mode: 'solo' as const } : access.ok ? {} : { noReviewer: access.reason })
+    } })
+
+    let handoff: Brief
+    if (!reviewer) {
+      // Sem coordenadora autônoma: a implementadora recebe o objetivo e a pessoa confere a entrega.
+      appendMsg(convId, ci, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: goal }], files: attachments })
+      const intro = solo
+        ? t('Tarefa sem revisão automática: {i} implementa, o teste do projeto roda e você confere. Se quiser, peça uma segunda opinião a {c} no cartão da tarefa.', { c: name(ci), i: name(ii) })
+        : t('Equipe sem revisão automática: {c} não planeja nem revisa sozinha ({why}). {i} implementa e você confere a entrega.', { c: name(ci), i: name(ii), why: reviewAccessText((access as { reason: ReviewAccessRefusal }).reason) })
+      for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: intro }])
+      handoff = { objetivo: goal, instrucoes: [goal], criterios: [] }
+    } else {
+      for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: t('Equipe: {c} coordena, {i} implementa', { c: name(ci), i: name(ii) }) }])
+      c.phase('Coordenando')
+      const plan = await c.call(ci, 'plan', 0, [
+        `Você é a COORDENADORA E REVISORA de uma equipe de duas IAs no app Volitt. A outra IA (${name(ii)}) é a IMPLEMENTADORA: ela trabalha na pasta do projeto e faz as mudanças. Você não edita arquivos, mas pode lê-los.`,
+        `Objetivo do usuário:\n${goal}`, c.ctx, c.inLang,
+        'Seja breve. Escreva para a implementadora só o necessário: numa tarefa simples, uma instrução curta basta; detalhe apenas tarefas grandes. Não repita o objetivo nem explique o processo. Termine com este bloco, em JSON válido:',
+        '```handoff\n{"objetivo": "...", "instrucoes": ["..."], "criterios": ["como saber que terminou"]}\n```'
+      ].filter(Boolean).join('\n\n'), { modeOverride: access.ok ? access.mode : undefined, userText: goal, attachments })
+      if (!plan.ok || c.aborted()) return c.stopWith(plan, name(ci))
+      handoff = toBrief(extractBlock(plan.text, 'handoff'), goal, plan.text)
+    }
+
+    // Critérios com IDs estáveis. O do comando é o único com verificador associado pelo controlador; os demais
+    // ficam na conferência humana (o parecer que os cita não cria essa associação).
+    const planned = handoff.criterios.slice(0, 20)
+    const criteria: Criterion[] = [
+      ...(planned.length ? planned : [handoff.objetivo || goal]).map((text, k) => ({ id: `c${k + 1}`, text, source: 'plan' as const })),
+      ...(profile?.criteria?.trim() ? [{ id: 'proj', text: profile.criteria.trim(), source: 'project' as const }] : []),
+      ...(config.command ? [{ id: 'check', text: `o comando "${config.command}" passa`, source: 'check' as const }] : [])
+    ]
+    c.step({ type: 'plan', brief: handoff, criteria })
+
+    // E2 (Windows local com git): foto da pasta antes do primeiro despacho à implementadora (a coordenadora só lê).
+    // O que a tarefa mudar daqui em diante é identificado pelo conteúdo; o que já estava diferente fica como
+    // preexistência. A foto vem depois do plano: a coordenadora ocupada no início mantém a reserva (T15) sem brecha.
+    // Sem git ou por SSH: fluxo da E1.
+    const conn0 = stateRef.current?.connections.find((x) => x.id === conv0.connectionId)
+    if (conn0?.kind === 'local' && api.platform === 'win32') {
+      const snap = await Promise.resolve(api.gitSnapshot(c.task().cwd)).catch(() => null)
+      if (c.aborted()) return c.cancel()
+      if (snap?.ok) c.step({ type: 'base', base: snap })
+    }
+    // Sem coordenadora: os anexos vão com a primeira mensagem à implementadora (com ela, já foram no plano).
+    await c.rounds(handoff, [], reviewer ? undefined : attachments)
+  }
+
+  /**
+   * Mais uma rodada pedida pela pessoa no cartão (E5 · T21, ação sobre achado): as correções escolhidas voltam para a
+   * mesma implementadora, na mesma pasta, com o orçamento de uma rodada. Papéis, pasta ou conexão diferentes do início
+   * recusam (a tarefa nova é o caminho). Mesma reserva da Equipe: um ciclo por conversa e por pasta.
+   */
+  const continueTask = (convId: string, taskId: string, chosen: string[]): Promise<TeamStart | null> => {
+    const cur = teamRuns.current.get(convId)
+    if (cur) return Promise.resolve({ status: 'running', taskId: cur.taskId })
+    const s = stateRef.current
+    const conv = s?.conversations.find((c) => c.id === convId)
+    const task = findTask(convId, taskId)
+    if (!s || !conv || !task || !canExtend(task) || busyTasks.current.has(taskId)) return Promise.resolve(null)
+    const ii = (1 - conv.coordinator) as 0 | 1
+    const writer = s.agents.find((a) => a.id === conv.panes[ii].agentId)?.name
+    if (writer !== task.writer || (conv.panes[ii].cwd ?? conv.path) !== task.cwd || conv.connectionId !== task.connectionId) {
+      const why = t('Os papéis, a pasta ou a conexão mudaram desde esta tarefa. Para corrigir, comece uma tarefa nova.')
+      appMsg(convId, conv.coordinator, [{ k: 'text', text: why }], why)
+      return Promise.resolve(null)
+    }
+    const folder = writerFolder(conv)
+    const other = folderBusy(convId, folder)
+    if (other) {
+      const why = t('Outra conversa já está rodando a Equipe nesta pasta. Espere ela terminar ou separe uma branch para a implementadora; o objetivo ficou aqui para reenviar.')
+      appMsg(convId, conv.coordinator, [{ k: 'text', text: why }], why)
+      return Promise.resolve({ status: 'busy', taskId: other.taskId })
+    }
+    const run: TeamRun = { taskId, goal: task.goal, cancelled: false, folder }
+    teamRuns.current.set(convId, run)
+    setTeam((x) => ({ ...x, [convId]: { phase: 'Implementando', round: task.revision + 1 } }))
+    return (async () => {
+      try {
+        while (([0, 1] as const).some((i) => runIds.current[paneKey(convId, i)])) await new Promise((r) => setTimeout(r, 300))
+        const c = cycle(convId, run, findTask(convId, taskId))
+        if (run.cancelled || !c.step({ type: 'extend', revision: task.revision, corrections: chosen })) { c.clearPhase(); return { status: 'started' as const, taskId } }
+        const corrections = pendingCorrections(c.task())
+        for (const i of [0, 1] as const) appMsg(convId, i, [{ k: 'text', text: t('Você pediu mais uma rodada: {n} correção(ões) para {i}.', { n: corrections.length, i: c.name(c.ii) }) }])
+        await c.rounds(c.task().brief ?? { objetivo: task.goal, instrucoes: [task.goal], criterios: [] }, corrections)
+      } finally {
+        if (teamRuns.current.get(convId) === run) teamRuns.current.delete(convId)
+        for (const i of [0, 1] as const) flushQueued(convId, i)
+      }
+      return { status: 'started' as const, taskId }
+    })()
+  }
+
+  /**
+   * Segunda opinião (E5 · T22): a pessoa pede, no cartão, que a coordenadora confira a revisão entregue numa sessão
+   * nova, só leitura pela matriz de permissões. Ela recebe objetivo, critérios e as evidências da revisão atual; o
+   * parecer é registrado para a versão que ela leu e deixa de valer se a pasta mudar. É opinião: não fecha nada sozinha.
+   * changed: a pasta mudou desde a entrega (o cartão passa a mostrar a versão atual; nada foi perguntado).
+   */
+  const askOpinion = useCallback(async (convId: string, taskId: string): Promise<'done' | 'changed' | 'failed' | null> => {
+    const s = stateRef.current
+    const conv = s?.conversations.find((c) => c.id === convId)
+    const task = findTask(convId, taskId)
+    if (!s || !conv || !task || teamRuns.current.has(convId) || busyTasks.current.has(taskId) || !canAskOpinion(task)) return null
+    const ci = conv.coordinator
+    const agent = s.agents.find((a) => a.id === conv.panes[ci].agentId)
+    const conn = s.connections.find((c) => c.id === task.connectionId)
+    const access = reviewAccess({ kind: agent?.kind, connection: conn?.kind, platform: api.platform })
+    if (!access.ok || !agent || !conn || conv.connectionId !== task.connectionId) return null
+    busyTasks.current.add(taskId)
+    setOpinions((x) => ({ ...x, [taskId]: true }))
+    try {
+      // E2: a opinião é sobre o que está na pasta agora. Se mudou desde a entrega, a tarefa passa a apontar para a
+      // versão atual (pendente) e o próximo pedido é sobre ela.
+      const cand = task.base ? await captureCandidateOf(task.base) : null
+      const t0 = findTask(convId, taskId)!
+      if (cand && t0.candidate?.ok && (!cand.ok || cand.digest !== t0.candidate.digest)) {
+        emitRef.current(convId, taskId, { type: 'candidate', revision: t0.revision, candidate: summarize(cand) })
+        return 'changed'
+      }
+      const rev = t0.revision
+      const diff = cand ? { text: candidateText(cand) } : await collectDiff(conn, t0.cwd)
+      const ran = !!t0.check && t0.check.status !== 'not_configured' && !(t0.check.status === 'not_run' && t0.check.reason === 'no_change')
+      const report = t0.writerReport?.changes.length || t0.writerReport?.tests.length
+        ? { alteracoes: t0.writerReport.changes, testes: t0.writerReport.tests, pendencias: t0.writerReport.pending } : null
+      const refs = [report && `report-r${rev}`, ran && `check-r${rev}`, diff.text && `diff-r${rev}`].filter(Boolean) as string[]
+      const evidence = [
+        report && `[report-r${rev}] Relato estruturado da implementadora (é o que ela diz, não é prova):\n${JSON.stringify(report, null, 2)}`,
+        ran && `[check-r${rev}] ${checkEvidence(t0.check!)}`,
+        diff.text && `[diff-r${rev}] ${cand ? 'Alterações desta tarefa desde o início (git, identificadas pelo conteúdo; mudanças anteriores que a tarefa não tocou ficam fora)' : 'Alterações na pasta da implementadora (git, podem incluir mudanças anteriores à tarefa)'}:\n${diff.text}`
+      ].filter(Boolean).join('\n\n')
+      const inLang = getLang() === 'en' ? 'Write everything for the user and for the other AI in English.' : ''
+      const r = await send(convId, ci, reviewPrompt({
+        head: `A pessoa pediu uma SEGUNDA OPINIÃO sobre o trabalho de ${t0.writer} no app Volitt. Você só lê: não edite arquivos nem rode comandos que mudem a pasta. Objetivo do usuário:\n${t0.brief?.objetivo ?? t0.goal}`,
+        criteria: t0.criteria, refs, evidence: evidence || '(sem alterações registradas nesta rodada)', inLang, round: rev
+      }), { modeOverride: access.mode, fresh: true, team: true, from: 'peer', peer: t0.writer, userText: t('Segunda opinião pedida sobre a rodada {n}.', { n: rev }), task: { id: taskId, role: 'review', revision: rev },
+        onCall: (c) => emitRef.current(convId, taskId, { type: 'call', call: { ...c, n: (findTask(convId, taskId)?.calls?.length ?? 0) + 1, role: 'review', round: rev } }) })
+      if (!r.ok) return 'failed'
+      // Lida de novo depois do parecer: se a pasta mudou enquanto ela lia, o parecer não vale para a versão atual.
+      const after = cand && t0.base ? await captureCandidateOf(t0.base) : null
+      const parsed = parseReview(r.text, { criteria: t0.criteria.map((c) => c.id), artifacts: refs })
+      const rv: ReviewRecord = { ...parsed, revision: rev, by: agent.name, at: Date.now(), candidate: cand?.ok ? cand.digest : undefined, requested: true }
+      const applied = emitRef.current(convId, taskId, { type: 'opinion', revision: rev, review: rv, afterReview: after ? (after.ok ? after.digest : null) : undefined, after: after ? summarize(after) : undefined })
+      if (applied.ok) appMsg(convId, ci, [{ k: 'task', taskId }])
+      return applied.ok ? 'done' : null
+    } finally {
+      busyTasks.current.delete(taskId)
+      setOpinions((x) => { const n = { ...x }; delete n[taskId]; return n })
+    }
+  }, [stateRef, send, appMsg]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * Confirmar manualmente: uma única vez, para a revisão mostrada no cartão; clique repetido ou antigo não muda nada.
+   * Com candidato (E2), confere antes se a pasta ainda é o que foi entregue. Se mudou, a tarefa fica pendente com o
+   * motivo e passa a apontar para a versão atual: o próximo clique é a decisão explícita sobre essa versão.
+   */
+  const confirm = useCallback(async (convId: string, taskId: string, shownRevision: number): Promise<'confirmed' | 'changed' | null> => {
+    const task = findTask(convId, taskId)
+    if (!task || busyTasks.current.has(taskId)) return null
+    let now: Candidate | undefined
+    if (task.base && shownRevision === task.revision && canConfirm(task)) {
+      busyTasks.current.add(taskId)
+      try { now = await captureCandidateOf(task.base) } finally { busyTasks.current.delete(taskId) }
+    }
+    const cur = findTask(convId, taskId)
+    if (!cur || cur.revision !== shownRevision || !canConfirm(cur)) return null
+    if (now && cur.candidate?.ok && (!now.ok || now.digest !== cur.candidate.digest)) {
+      return emitRef.current(convId, taskId, { type: 'candidate', revision: cur.revision, candidate: summarize(now) }).ok ? 'changed' : null
+    }
+    return emitRef.current(convId, taskId, { type: 'confirm', revision: shownRevision, candidate: now?.ok ? now.digest : undefined }).ok ? 'confirmed' : null
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Rodar o teste depois da entrega (o usuário acabou de configurar ou quer repetir um resultado desconhecido). */
+  const runTaskCheck = useCallback(async (convId: string, taskId: string) => {
+    const s = stateRef.current
+    const conv = s?.conversations.find((c) => c.id === convId)
+    const task = findTask(convId, taskId)
+    if (!s || !conv || !task || teamRuns.current.has(convId) || shellRuns.current[convId] || !checkable(task) || busyTasks.current.has(taskId)) return
+    const profile = s.profiles.find((p) => p.id === task.profileId)
+    const { config, problems } = readCheckConfig(profile)
+    if (!config.command || problems.length) return
+    setLaterChecks((x) => ({ ...x, [taskId]: true }))
+    busyTasks.current.add(taskId)
+    try {
+      const idx = (1 - conv.coordinator) as 0 | 1
+      // E2: o teste roda no candidato atual. Se a pasta mudou desde a entrega, a tarefa passa a apontar para ele
+      // (pendente, com o parecer anterior só como histórico) e o teste é a verificação independente dessa versão.
+      let expect: string | undefined
+      if (task.base) {
+        const now = await captureCandidateOf(task.base)
+        const cur = findTask(convId, taskId)
+        if (cur && cur.revision === task.revision && cur.candidate?.ok && (!now.ok || now.digest !== cur.candidate.digest)) {
+          emitRef.current(convId, taskId, { type: 'candidate', revision: cur.revision, candidate: summarize(now) })
+        }
+        expect = now.ok ? now.digest : undefined
+      }
+      const rec = await runCheck(convId, idx, { command: config.command, timeoutSec: config.timeoutSec, authId: profile!.checkAuthId, cwd: task.cwd, connectionId: task.connectionId, base: task.base, expect }, task.revision, true)
+      const cur = findTask(convId, taskId)
+      if (cur && cur.revision === task.revision && checkable(cur)) emitRef.current(convId, taskId, { type: 'later_check', revision: cur.revision, check: rec })
+    } finally {
+      busyTasks.current.delete(taskId)
+      setLaterChecks((x) => { const n = { ...x }; delete n[taskId]; return n })
+    }
+  }, [stateRef, runCheck])
+
+  /**
+   * Ao abrir a conversa (E2): a última tarefa ainda descreve a pasta? Só leitura no git, nenhum script roda. Mudou:
+   * a tarefa em aberto fica pendente com motivo; a confirmada fica marcada como obsoleta. Sem como ler: nada muda.
+   */
+  const recheckTask = useCallback(async (convId: string) => {
+    const s = stateRef.current
+    const last = s?.conversations.find((c) => c.id === convId)?.tasks?.at(-1)
+    const task = last && findTask(convId, last.id)
+    if (!s || !task?.base || !task.candidate?.ok || teamRuns.current.has(convId) || busyTasks.current.has(task.id)) return
+    const seen = task.state === 'confirmed' ? (task.stale ? undefined : task.confirmation?.candidate) : checkable(task) ? task.candidate.digest : undefined
+    const conn = s.connections.find((c) => c.id === task.connectionId)
+    if (!seen || conn?.kind !== 'local' || api.platform !== 'win32') return
+    busyTasks.current.add(task.id)
+    try {
+      const now = await captureCandidateOf(task.base)
+      if (!now.ok || now.digest === seen) return
+      // Só se nada mudou na tarefa durante a leitura (a sequência é a mesma).
+      if ((findTask(convId, task.id)?.seq ?? 0) === (task.seq ?? 0)) emitRef.current(convId, task.id, { type: 'candidate', revision: task.revision, candidate: summarize(now) })
+    } finally { busyTasks.current.delete(task.id) }
+  }, [stateRef])
+
+  /** Eventos aplicados a uma tarefa nesta tela, em ordem (para refazer a tarefa fora do React). */
+  const eventsOf = useCallback((taskId: string) => [...(taskLog.current.get(taskId) ?? [])], [])
+
+  // ---------- Recarga da tela (E5 · T23) ----------
+  /** A tela que conduzia a tarefa sumiu: pendente com a última revisão conhecida, com cartão. Nada é reenviado. */
+  const lost = (convId: string, taskId: string, delivered?: Extract<TaskEventBody, { type: 'controller_lost' }>['delivered']) => {
+    const tk = findTask(convId, taskId)
+    if (!tk) return false
+    const r = emitRef.current(convId, taskId, { type: 'controller_lost', revision: tk.revision, ...(delivered ? { delivered } : {}) })
+    const conv = stateRef.current?.conversations.find((c) => c.id === convId)
+    if (r.ok && conv) appMsg(convId, conv.coordinator, [{ k: 'task', taskId }])
+    return r.ok
+  }
+
+  /**
+   * Volta a mostrar uma execução que seguiu no main enquanto a tela recarregava: do ponto em que a resposta salva parou
+   * (sequência), com o Parar e as permissões valendo. Quando ela termina, a chamada entra no registro da tarefa e a
+   * tarefa fica pendente (controller_lost); se era a implementadora, o que ela mudou é lido do disco (só leitura).
+   */
+  const reattach = async (info: ActiveRun) => {
+    const cut = info.paneKey.lastIndexOf(':')
+    const convId = info.paneKey.slice(0, cut), idx = (info.paneKey.slice(cut + 1) === '1' ? 1 : 0) as 0 | 1
+    const conv = stateRef.current?.conversations.find((c) => c.id === convId)
+    if (!conv) { if (info.done) void api.agentAck(info.runId); return }
+    const k = info.paneKey
+    const saved = info.msgId ? conv.panes[idx].messages.find((m) => m.id === info.msgId) : undefined
+    const replyId = saved?.id ?? uid()
+    if (saved) update((st) => mapPane(st, convId, idx, (p) => mapMsg(p, replyId, (m) => ({ ...m, status: 'streaming' }))))
+    else appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
+    let last = saved?.runSeq ?? 0
+    runIds.current[k] = info.runId
+    setRt(k, { status: 'thinking', runId: info.runId, startedAt: info.call?.startedAt ?? Date.now() })
+    const t0 = info.task ? findTask(convId, info.task.id) : undefined
+    let run: TeamRun | undefined
+    if (t0?.state === 'running' && !teamRuns.current.has(convId)) {
+      run = { taskId: t0.id, goal: t0.goal, cancelled: false, folder: writerFolder(conv) }
+      teamRuns.current.set(convId, run)
+      setTeam((x) => ({ ...x, [convId]: { phase: 'Reconectando', round: t0.revision } }))
+    }
+    const tools = new Map<string, ToolRun>()
+    let seenModel: string | undefined, plan: UsageSnapshot['plan'] | undefined, usage: RunUsage | undefined, errKind: string | undefined
+    /** Aplica, em ordem e uma vez só, os eventos que a resposta ainda não tem. */
+    const apply = (evs: { seq: number; ev: AgentEvent }[], note?: string) => {
+      const fresh: AgentEvent[] = []
+      for (const e of [...evs].sort((a, b) => a.seq - b.seq)) if (e.seq > last) { fresh.push(e.ev); last = e.seq }
+      if (!fresh.length && !note) return
+      for (const ev of fresh) {
+        if (ev.t === 'session') { seenModel = ev.model ?? seenModel; plan = ev.plan ?? plan }
+        if (ev.t === 'usage' && ev.run) usage = ev.run
+        if (ev.t === 'error' && ev.kind) errKind = ev.kind
+        if (ev.t === 'tool' && ev.id !== '__log') { const o = tools.get(ev.id); tools.set(ev.id, { title: ev.title || o?.title || '', detail: ev.detail ?? o?.detail, output: ev.output ?? o?.output, status: ev.status }) }
+      }
+      const upTo = last
+      update((st) => mapPane(st, convId, idx, (p) => {
+        let np = note ? mapMsg(p, replyId, (m) => applyEvent(m, { t: 'log', text: note }, info.runId)) : p
+        for (const ev of fresh) {
+          np = mapMsg(np, replyId, (m) => applyEvent(m, ev, info.runId))
+          // Revisão (sessão nova só para ela) não troca a sessão do painel, como em send.
+          if (ev.t === 'session' && info.task?.role !== 'review') np = { ...np, sessionId: ev.sessionId, sessionKey: sessionKey(conv, np) }
+        }
+        return mapMsg(np, replyId, (m) => ({ ...m, runSeq: upTo }))
+      }))
+      if (fresh.length) setRuntime((rt) => ({ ...rt, [k]: { ...(rt[k] ?? { status: 'idle' }), status: fresh.reduce((st, ev) => statusFrom(ev, st), rt[k]?.status ?? 'thinking') } }))
+    }
+    // Eventos ao vivo que chegam antes da resposta do diário esperam por ela (a ordem é pela sequência).
+    const result = await new Promise<RunResult>((resolve) => {
+      let ready = false, early: { seq: number; ev: AgentEvent }[] = [], endEarly: RunResult | undefined, settled = false
+      const settle = (r: RunResult) => { if (!settled) { settled = true; resolve(r) } }
+      const onEnd = (r: RunResult) => { if (ready) settle(r); else endEarly = r }
+      const gone: RunResult = { ok: false, text: '', uncertain: true, error: t('A execução não está mais disponível.') }
+      Promise.resolve(api.agentAttach(info.runId, last, (ev, seq) => { if (ready) apply([{ seq, ev }]); else early.push({ seq, ev }) }, onEnd)).then((att) => {
+        if (att) apply([...att.events, ...early], att.gap ? t('Parte da saída se perdeu enquanto a tela recarregava.') : undefined)
+        early = []
+        ready = true
+        const d = att?.done ?? endEarly ?? (att ? undefined : info.done ?? gone)
+        if (d) settle(d)
+      }, () => { ready = true; settle(gone) })
+    })
+    api.agentRelease(info.runId)
+    update((st) => mapPane(st, convId, idx, (p) => mapMsg(p, replyId, (m) => ({ ...applyEvent(m, { t: 'done', ok: result.ok, stopped: !!result.stopped }, info.runId), doneAt: Date.now() }))))
+    if (runIds.current[k] === info.runId) delete runIds.current[k]
+    setRt(k, { status: result.ok ? 'done' : result.stopped ? 'idle' : 'error', runId: undefined })
+    void Promise.resolve(api.agentAck(info.runId)).catch(() => {})
+    try {
+      const tk = info.task ? findTask(convId, info.task.id) : undefined
+      if (!info.task || !tk || tk.state !== 'running' || tk.revision !== info.task.revision) return
+      if (info.call) {
+        const status: CallStatus = result.ok ? 'ok' : result.stopped ? 'stopped' : result.endedBy === 'deadline' ? 'deadline' : result.uncertain ? 'uncertain' : 'error'
+        emitRef.current(convId, tk.id, { type: 'call', call: {
+          agentKind: info.call.agentKind, transport: info.call.transport, model: { requested: info.call.model, observed: seenModel ?? null },
+          effort: { requested: info.call.effort, observed: null }, auth: plan ?? null, promptHash: info.call.promptHash, promptBytes: info.call.promptBytes,
+          outputBytes: bytes(result.text ?? ''), startedAt: info.call.startedAt, durationMs: Math.max(0, (info.endedAt ?? Date.now()) - info.call.startedAt),
+          usage: usageOf(info.call.agentKind, usage), status, cause: status === 'ok' || status === 'stopped' ? null : status === 'error' ? (errKind ?? 'other') : status,
+          n: (tk.calls?.length ?? 0) + 1, role: info.task.role, round: info.task.revision } })
+      }
+      if (result.stopped || run?.cancelled) {
+        appMsg(convId, conv.coordinator, [{ k: 'text', text: t('Execução em equipe cancelada.') }])
+        emitRef.current(convId, tk.id, { type: 'halt', state: 'cancelled' })
+        return
+      }
+      // A implementadora terminou a revisão: o que mudou vem do disco (foto da tarefa ou diff da pasta), só leitura.
+      let delivered: Extract<TaskEventBody, { type: 'controller_lost' }>['delivered']
+      const cur = findTask(convId, tk.id)!
+      if (info.task.role === 'writer' && result.ok && !cur.delivered && cur.revision > 0) {
+        const reported = strs(extractBlock(result.text, 'report')?.alteracoes)
+        if (cur.base) {
+          const cand = await captureCandidateOf(cur.base)
+          delivered = { change: candidateChange(cand, { tools: [...tools.values()], reported }), diffStat: cand.stat || undefined, candidate: summarize(cand) }
+        } else {
+          const conn = stateRef.current?.connections.find((c) => c.id === cur.connectionId)
+          const diff = conn ? await collectDiff(conn, cur.cwd) : null
+          if (diff) delivered = { change: observedChange({ gitOk: diff.ok, diff: diff.text, tools: [...tools.values()], reported }), diffStat: diff.stat || undefined }
+        }
+      }
+      lost(convId, tk.id, delivered)
+    } finally {
+      if (run && teamRuns.current.get(convId) === run) {
+        teamRuns.current.delete(convId)
+        setTeam((x) => { const n = { ...x }; delete n[convId]; return n })
+        for (const i of [0, 1] as const) flushQueued(convId, i)
+      } else if (!teamRuns.current.has(convId)) flushQueued(convId, idx)
+    }
+  }
+
+  /**
+   * Depois de recarregar a tela: retoma as execuções que o main ainda guarda e fecha, como pendentes, as tarefas que
+   * esta tela conduzia sem chamada em andamento. Sem posse no main (VOLITT_TASK_HOST=0 ou main reiniciado) não há nada
+   * a retomar: o estado salvo já marcou como interrompido. Devolve quantas execuções foram retomadas.
+   */
+  const resume = async (): Promise<number> => {
+    let runs: ActiveRun[] | undefined
+    try { runs = await api.agentActive() } catch { runs = undefined }
+    if (!Array.isArray(runs)) return 0
+    const withRun = new Set(runs.map((r) => r.task?.id).filter(Boolean))
+    for (const c of stateRef.current?.conversations ?? []) for (const tk of c.tasks ?? []) {
+      if (tk.state === 'running' && !withRun.has(tk.id) && teamRuns.current.get(c.id)?.taskId !== tk.id) lost(c.id, tk.id)
+    }
+    await Promise.all(runs.map((r) => reattach(r)))
+    return runs.length
+  }
+
+  return { runtime, team, laterChecks, opinions, send, stop, answer, runTeam, runCheck, confirm, runTaskCheck, recheckTask, continueTask, askOpinion, eventsOf, appMsg, resume }
+}
+
+/** O teste pode rodar depois da entrega enquanto ainda cabe uma decisão sobre a tarefa (nunca sobre um veto). */
+export { checkable }
+
+/** Plano da coordenadora → o que a implementadora recebe; bloco ausente ou quebrado: o texto do plano vira a instrução. */
+function toBrief(h: any, goal: string, planText: string): Brief {
+  if (!h || typeof h !== 'object') return { objetivo: goal, instrucoes: [planText], criterios: [] }
+  const list = (x: unknown) => (Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()) as string[] : [])
+  return { objetivo: typeof h.objetivo === 'string' && h.objetivo.trim() ? h.objetivo : goal, instrucoes: list(h.instrucoes), criterios: list(h.criterios) }
+}
+
+const strs = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x) => typeof x === 'string' && x.trim()).slice(0, 50).map((x: string) => x.slice(0, 500)) : [])
+
+/** Título do evento do teste na Atividade. */
+export function checkTitle(c: CheckRecord) {
+  const cmd = c.command ?? ''
+  switch (c.status) {
+    case 'passed': return t('Teste passou · {cmd}', { cmd })
+    case 'failed': return t('Teste falhou (código {code}) · {cmd}', { code: c.exitCode ?? '', cmd })
+    case 'timed_out': return t('Teste excedeu {s}s · {cmd}', { s: c.timeoutSec, cmd })
+    case 'cancelled': return t('Teste interrompido · {cmd}', { cmd })
+    case 'not_run': return t('Teste não rodou: {why}', { why: checkReasonText(c.reason) })
+    case 'unknown': return c.reason === 'candidate_changed' ? t('Teste sem conclusão: a pasta mudou durante o teste · {cmd}', { cmd }) : t('Resultado do teste desconhecido · {cmd}', { cmd })
+    default: return t('Teste não configurado')
+  }
+}
+
+/** Por que o teste não rodou, para o usuário. */
+export function checkReasonText(r?: CheckRecord['reason']) {
+  switch (r) {
+    case 'not_authorized': return t('o comando ainda não foi confirmado neste projeto (abra o projeto e salve)')
+    case 'unsupported': return t('o teste automático roda só no Windows local por enquanto')
+    case 'destination': return t('a pasta não é a do projeto nem uma branch separada dele')
+    case 'script_changed': return t('o script do teste mudou desde que você o confirmou')
+    case 'identity_unknown': return t('não deu para conferir qual script o comando roda')
+    case 'no_change': return t('nada mudou na pasta')
+    case 'candidate_changed': return t('a pasta não era a versão entregue')
+    default: return t('o processo não respondeu')
+  }
+}
+
+/** Explica o ajuste que o projeto precisa antes de uma nova execução autônoma. */
+export function configProblemText(problems: ConfigProblem[]) {
+  const parts = problems.map((p) => p.field === 'timeoutSec' ? t('tempo máximo do teste entre 1 e 3.600 segundos (salvo: {v})', { v: String(p.value) })
+    : p.field === 'maxRounds' ? t('máximo de rodadas entre 1 e 5 (salvo: {v})', { v: String(p.value) })
+    : p.field === 'teamMinutes' ? t('tempo total da tarefa entre 1 e 240 minutos (salvo: {v})', { v: String(p.value) })
+      : t('comando de teste em uma linha, com até 1.000 caracteres'))
+  return t('Ajuste o projeto antes de rodar a Equipe: {fix}.', { fix: parts.join('; ') })
 }
 
 export function extractBlock(text: string, tag: string): any | null {
@@ -534,40 +1306,47 @@ export function formatReport(r: any) {
 }
 
 /** Caminho como argumento de comando: aspas simples no sh (SSH e Unix); no cmd do Windows, aspas duplas, recusando % e ". */
-const shellArg = (path: string, posix: boolean) =>
-  posix ? `'${path.replace(/'/g, `'\\''`)}'` : /["%]/.test(path) ? undefined : `"${path}"`
-
-/** O runShell devolve só o fim de uma saída grande: '…\n' e os últimos 20000 caracteres (tail em exec.ts). */
-const CUT = '…\n'
-/** Um diff cortado assim começa no meio de um arquivo, sem o cabeçalho que diz qual é: esse trecho sai e um aviso entra no lugar. */
-function dropCutStart(out: string, what: string) {
-  if (!out.startsWith(CUT)) return out
-  const i = out.indexOf('\ndiff --git ')
-  return i < 0 ? `(${what}: grande demais, conteúdo omitido)\n` : `(${what}: grande demais, o início foi omitido)\n${out.slice(i + 1)}`
-}
-
 export async function gitDiff(s: AppState, convId: string): Promise<string> {
   const conv = s.conversations.find((c) => c.id === convId)!
   const connection = s.connections.find((c) => c.id === conv.connectionId)!
   // A implementadora trabalha na pasta própria dela (worktree), quando tem uma: é lá que estão as mudanças.
-  const cwd = conv.panes[1 - conv.coordinator].cwd ?? conv.path
-  const sh = (command: string) => api.shell(connection, cwd, command, 20)
-  const stat = await sh('git --no-pager diff --stat')
-  if (stat.code !== 0) return ''
-  // Arquivos novos não aparecem no git diff. O conteúdo deles vem do diff --no-index, sem git add: o índice do usuário fica como está.
-  const others = await sh('git -c core.quotePath=false ls-files --others --exclude-standard')
-  // Lista cortada no início: a primeira linha é '…' e a segunda, o pedaço de um nome.
-  const listCut = others.stdout.startsWith(CUT)
-  const news = others.code === 0 ? others.stdout.split('\n').slice(listCut ? 2 : 0).map((l) => l.replace(/\r$/, '')).filter((l) => l.trim()) : []
-  if (!stat.stdout.trim() && !news.length) return ''
-  let diff = stat.stdout.trim() ? dropCutStart((await sh('git --no-pager diff')).stdout, 'diff dos arquivos rastreados') : ''
-  const posix = connection.kind === 'ssh' || api.platform !== 'win32'
-  for (const f of news.slice(0, 10)) {
-    if (diff.length >= 6000) break
-    // Nome entre aspas na saída do git tem caractere de controle, aspas ou barra invertida: fica só na lista.
-    const arg = f.startsWith('"') ? undefined : shellArg(f, posix)
-    if (arg) diff += (diff && !diff.endsWith('\n') ? '\n' : '') + dropCutStart((await sh(`git --no-pager diff --no-index -- /dev/null ${arg}`)).stdout, `arquivo novo ${f}`)
-  }
-  const listed = news.length ? `Arquivos novos, fora do git:\n${listCut ? ' (… lista cortada no início)\n' : ''}${news.slice(0, 50).map((f) => ` ${f}`).join('\n')}${news.length > 50 ? `\n (… e mais ${news.length - 50})` : ''}` : ''
-  return `${[stat.stdout.trim(), listed].filter(Boolean).join('\n')}\n\n${diff.slice(0, 6000)}`
+  return (await collectDiff(connection, conv.panes[1 - conv.coordinator].cwd ?? conv.path)).text
+}
+
+/** Diff da pasta: texto para a revisora, o stat, os caminhos alterados e se o git respondeu (ok = dá para observar). */
+export type { DiffInfo } from '../../main/gitdiff'
+import type { DiffInfo } from '../../main/gitdiff'
+
+/** Candidato desde a foto (E2). Sem resposta do processo principal: candidato ilegível (a tarefa fica pendente). */
+export async function captureCandidateOf(base: Snapshot): Promise<Candidate> {
+  let c: Candidate | null | undefined
+  try { c = await api.gitCandidate(base) } catch { c = null }
+  return c ?? { v: 1, ok: false, error: 'git_error', detail: 'sem resposta', complete: false, attribution: 'none', files: [], preexisting: 0,
+    head: null, headMoved: false, indexChanged: false, digest: '', at: Date.now(), stat: '', diff: '', diffTruncated: false }
+}
+
+/** Texto do candidato para a revisora: avisos de atribuição, lista de arquivos e o diff (cortado com marca). */
+export function candidateText(c: Candidate): string {
+  if (!c.ok) return `Não deu para ler as alterações da pasta${c.detail ? ` (${c.detail})` : ''}.`
+  const overlap = c.files.filter((f) => f.overlap).map((f) => f.path)
+  const notes = [
+    !c.complete && `Atenção: lista incompleta${c.detail ? ` (${c.detail})` : ''}.`,
+    c.attribution === 'concurrent' && 'Atenção: o HEAD saiu da linha da base durante a tarefa (troca de branch ou reset); parte disto pode não ser da tarefa.',
+    overlap.length && `Atenção: estes arquivos já tinham mudanças antes da tarefa, e o diff mostra as duas juntas: ${overlap.slice(0, 20).join(', ')}${overlap.length > 20 ? '…' : ''}.`,
+    c.commits && `Inclui ${c.commits} commit(s) feitos durante a tarefa.`,
+    c.files.length && c.preexisting && `${c.preexisting} arquivo(s) que já estavam diferentes antes da tarefa e não foram tocados ficaram de fora.`
+  ].filter(Boolean) as string[]
+  if (!c.files.length) return notes.join('\n')
+  return [...notes, c.stat, '', c.diff].join('\n').trim()
+}
+
+/**
+ * Alterações na pasta da implementadora, onde não há foto da tarefa (SSH, pasta sem git). O processo principal monta
+ * os comandos git (argumentos fixos, sem canal de shell): compara com o HEAD, então arquivos em stage, commits da
+ * tarefa e rascunhos anteriores não são separados do que a tarefa fez. No Windows local com git, o candidato (E2,
+ * captureCandidateOf) substitui este diff. Sem resposta: git indisponível (ok = false).
+ */
+export async function collectDiff(connection: Connection, cwd: string): Promise<DiffInfo> {
+  try { return (await api.gitDiff(connection, cwd)) ?? { ok: false, text: '', stat: '', paths: [] } }
+  catch { return { ok: false, text: '', stat: '', paths: [] } }
 }

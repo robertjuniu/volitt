@@ -1,7 +1,7 @@
 import { Loader2, Search } from 'lucide-react'
 import { t } from '../../shared/i18n'
 import { useEffect, useMemo, useState } from 'react'
-import type { ImportConv, ImportScan, ImportSource } from '../../shared/types'
+import type { ImportConv, ImportResult, ImportScan, ImportSource } from '../../shared/types'
 import { emptyProfile } from './Project'
 import { api, newConversation, paneCfg, uid, type AppState, type Msg, type Profile } from './state'
 import { FolderIcon, fmtAgo } from './ui'
@@ -18,6 +18,8 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
   const [src, setSrc] = useState<ImportSource>('codex')
   const [q, setQ] = useState('')
   const [busy, setBusy] = useState<Set<string>>(new Set())
+  // O que a leitura encontrou em cada conversa: formato não reconhecido ou linhas que ficaram de fora (E7 · T30).
+  const [notes, setNotes] = useState<Record<string, string>>({})
   useEffect(() => { api.scanImports().then((s) => { setScan(s); if (!s.conversations.some((c) => c.source === 'codex')) setSrc(s.conversations[0]?.source ?? 'claude') }) }, [])
   const imported = new Set(state.conversations.map((c) => c.importedFrom).filter(Boolean))
   // Sessões que nasceram dentro do Volitt já estão aqui: não aparecem para importar.
@@ -43,7 +45,17 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
     const key = `${c.source}:${c.id}`
     if (imported.has(key) || busy.has(key)) return
     setBusy((b) => new Set(b).add(key))
-    const msgs = await api.importMessages(c.source, c.id).catch(() => [])
+    const r: ImportResult = await api.importMessages(c.source, c.id).catch(() => ({ msgs: [], format: 'desconhecido' as const, skipped: 0, origin: c.origin ?? null }))
+    const note = (text: string) => setNotes((n) => ({ ...n, [key]: text }))
+    // Formato não reconhecido ou origem que sumiu: nada é criado no Volitt e a origem fica como estava.
+    if (r.format === 'desconhecido' || r.format === 'ausente') {
+      note(r.format === 'ausente' ? t('A origem não está mais lá: {origem}. Nada foi importado.', { origem: r.origin ?? c.origin ?? '?' })
+        : t('Formato não reconhecido em {origem}. Nada foi importado e o arquivo de origem não foi alterado.', { origem: r.origin ?? c.origin ?? '?' }))
+      setBusy((b) => { const n = new Set(b); n.delete(key); return n })
+      return
+    }
+    if (r.format === 'parcial') note(t('{n} trecho(s) ilegível(is) ficaram de fora; o resto foi importado.', { n: r.skipped }))
+    const msgs = r.msgs
     const agentId = SOURCES.find((s) => s.id === c.source)!.agent
     const lines = msgs.map((m) => `${m.from === 'user' ? t('Usuário') : 'Antigravity'}: ${m.text}`)
     const recent = lines.slice(-3).map((l) => (l.length > 2500 ? l.slice(0, 2500) + '…' : l)).join('\n\n')
@@ -60,7 +72,8 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
       return { ...s, conversations: [conv, ...s.conversations] }
     })
     setBusy((b) => { const n = new Set(b); n.delete(key); return n })
-    if (c.source === 'agy-app' && lines.length) api.makeSummary(lines.join('\n\n').slice(-6000)).then((summary) => {
+    // Conversa do Antigravity: o resumo só pode sair do próprio Antigravity (mesmo provedor, E4 · T18).
+    if (c.source === 'agy-app' && lines.length) api.makeSummary(lines.join('\n\n').slice(-6000), ['agy']).then((summary) => {
       if (summary) update((s) => ({ ...s, conversations: s.conversations.map((x) => (x.importedFrom === key && x.panes[0].handoff
         ? { ...x, panes: [{ ...x.panes[0], handoff: { ...x.panes[0].handoff, summary } }, x.panes[1]] } : x)) }))
     })
@@ -112,6 +125,9 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
                     {done ? <span className="imp-done">{t('Importada')}</span>
                       : busy.has(key) ? <Loader2 size={13} className="spin" />
                       : <button className="btn ghost sm-btn" onClick={() => importOne(c)}>{t('Importar')}</button>}
+                    {/* Origem: o arquivo que vai ser lido (só leitura), visível antes de importar. */}
+                    {c.origin && <span className="ext-sub mono imp-origin" title={c.origin}>{t('Origem: {origem}', { origem: c.origin })}</span>}
+                    {notes[key] && <span className="ext-sub imp-note" role="status">{notes[key]}</span>}
                   </div>
                 )
               })}
