@@ -36,7 +36,7 @@ describe('manifesto: campos e ausências', () => {
     assert.equal(m.v, 1)
     assert.deepEqual(m.app, { version: null })
     assert.deepEqual([m.task.id, m.task.attempt, m.task.revision, m.task.state, m.task.reason], ['tk_9f2c', 1, 2, 'pending', 'budget_calls'])
-    assert.deepEqual(m.task.limits, { maxRounds: 2, testTimeoutSec: 600, totalMinutes: 30, maxCalls: 5, testConfigured: true })
+    assert.deepEqual(m.task.limits, { maxRounds: 2, testTimeoutSec: 600, totalMinutes: 30, maxCalls: 5, testConfigured: true, grants: 0 })
     assert.deepEqual(m.task.rounds, [{ revision: 1, change: 'yes', check: 'failed', checkReason: null, review: 'revise' }])
     assert.deepEqual(m.totals, { calls: 5, retries: 1, helpers: 0, failed: 1, usageKnown: 1, input: 10, output: null, cacheRead: null, cacheWrite: null, costUSD: null, costKnown: 0 })
     assert.equal(m.calls[0].usage, null)

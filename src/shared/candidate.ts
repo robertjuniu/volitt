@@ -73,6 +73,16 @@ export interface CandidateSummary {
   /** sha256 de caminho → conteúdo de cada arquivo do candidato. Mesmo digest = mesmo conteúdo. */
   digest: string
   at: number
+  /**
+   * POST-006: a foto de antes da tarefa ficou incompleta (o motivo). Um arquivo que estava fora dela pode ter mudado ou
+   * sido apagado sem aparecer aqui: o candidato fica incompleto (complete=false). Ausente: a foto estava completa.
+   */
+  baseGap?: string
+  /**
+   * POST-006: o que o diff desta versão não mostra. files = arquivos com o conteúdo cortado ou não lido; cut = o diff
+   * inteiro passou do limite e foi cortado. Fica no resumo da tarefa (o texto do diff não fica). Ausente: diff inteiro.
+   */
+  diffOmitted?: { files: string[]; cut: boolean }
 }
 
 export interface Candidate extends CandidateSummary {
@@ -89,6 +99,7 @@ export const SUMMARY_FILES = 200
 /** Resumo para guardar na tarefa: tira o texto do diff (conteúdo cru não vai para o estado salvo). */
 export function summarize(c: Candidate): CandidateSummary {
   const { stat: _s, diff: _d, diffTruncated: _t, ...rest } = c
+  // As marcas de cobertura (baseGap, diffOmitted) ficam: o cartão diz o que faltou mesmo sem o texto do diff.
   return rest.files.length > SUMMARY_FILES ? { ...rest, files: rest.files.slice(0, SUMMARY_FILES), fileCount: rest.files.length } : rest
 }
 

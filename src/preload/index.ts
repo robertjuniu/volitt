@@ -3,6 +3,8 @@ import type { UpdateStatus } from '../main/index'
 import type { AgentDef, AgentEvent, CmdResult, Connection, Detection, ImportResult, ImportScan, ImportSource, RunRequest, RunResult, UsageWindow } from '../shared/types'
 import type { CheckReason, CheckRunResult } from '../shared/acceptance'
 import type { Candidate, Snapshot } from '../shared/candidate'
+import type { ReviewAccess } from '../shared/review-access'
+import type { SuggestRequest, SuggestResult } from '../shared/suggest'
 import type { SkillPreview as SkillPreviewView } from '../main/skills'
 
 const listeners = new Map<string, (ev: AgentEvent, seq: number) => void>()
@@ -21,6 +23,8 @@ export interface ActiveRun {
 const api = {
   loadStore: (): Promise<any> => ipcRenderer.invoke('store:load'),
   saveStore: (data: unknown): Promise<void> => ipcRenderer.invoke('store:save', data),
+  /** POST-020: cadastro de rotas para o main resolver as operações com agente (enviado a cada mudança dele). */
+  syncRoutes: (routes: unknown): Promise<void> => ipcRenderer.invoke('store:routes', routes),
   saveStoreSync: (data: unknown): boolean => ipcRenderer.sendSync('store:saveSync', data),
   setCloseToTray: (on: boolean): Promise<void> => ipcRenderer.invoke('tray:closeToTray', on),
   setAutoStart: (on: boolean): Promise<void> => ipcRenderer.invoke('app:autoStart', on),
@@ -68,12 +72,16 @@ const api = {
   taskSnapshot: (): Promise<{ convId: string; task: any }[]> => ipcRenderer.invoke('task:snapshot'),
   answerPermission: (runId: string, requestId: string, allow: boolean) => ipcRenderer.invoke('agent:permission', runId, requestId, allow),
   detect: (c: Connection, a: AgentDef): Promise<Detection> => ipcRenderer.invoke('agent:detect', c, a),
+  /** Leitura efetiva da coordenadora nesta combinação e pasta (POST-003): o main decide. */
+  readAccess: (c: Connection, a: AgentDef, cwd: string): Promise<ReviewAccess> => ipcRenderer.invoke('agent:readAccess', c, a, cwd),
   /** helpers: CLIs que a conversa já usa nesta máquina (E4 · T18); lista vazia = nenhum auxiliar. */
   makeTitle: (text: string, helpers: string[]): Promise<string | null> => ipcRenderer.invoke('agent:title', text, helpers),
   makeSummary: (text: string, helpers: string[]): Promise<string | null> => ipcRenderer.invoke('agent:summary', text, helpers),
   /** Salva o manifesto (só metadados) onde a pessoa escolher (E4 · T17). */
   saveManifest: (json: string, taskId: string): Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }> => ipcRenderer.invoke('task:saveManifest', json, taskId),
-  suggestSetup: (text: string, path?: string): Promise<string | null> => ipcRenderer.invoke('agent:suggest', text, path),
+  // POST-012: o texto que a pessoa viu, para o destino que ela escolheu (o main confere de novo).
+  suggestSetup: (req: SuggestRequest): Promise<SuggestResult> => ipcRenderer.invoke('agent:suggest', req),
+  suggestFolder: (path: string, connectionId: string): Promise<{ text: string; names: number; readme: string | null }> => ipcRenderer.invoke('agent:suggestFolder', path, connectionId),
   gitWorktree: (c: Connection, path: string, branch: string): Promise<{ ok: boolean; path?: string; error?: string }> => ipcRenderer.invoke('git:worktree', c, path, branch),
   codexContext: (sessionId: string): Promise<{ context: number; contextWindow: number } | null> => ipcRenderer.invoke('agent:codexContext', sessionId),
   openTerminal: (c: Connection, a: AgentDef, cwd: string, sessionId?: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('agent:terminal', c, a, cwd, sessionId),
@@ -100,7 +108,7 @@ const api = {
    * Roda o teste autorizado na pasta da implementadora; stopId permite interromper com stopShell.
    * Com base (foto da tarefa) e expect (digest do candidato), o teste só vale se a pasta for esse candidato antes e depois.
    */
-  checkRun: (req: { authId: string; cwd: string; stopId?: string; base?: Snapshot; expect?: string }): Promise<CheckRunResult> => ipcRenderer.invoke('check:run', req),
+  checkRun: (req: { authId: string; cwd: string; stopId?: string; base?: Snapshot; expect?: string; command?: string; deadlineMs?: number; deadlineAt?: number }): Promise<CheckRunResult> => ipcRenderer.invoke('check:run', req),
   /** Foto da pasta antes do despacho (HEAD ou árvore nascente, índice, mudanças que já existiam). Só leitura. */
   gitSnapshot: (cwd: string): Promise<Snapshot | null> => ipcRenderer.invoke('git:snapshot', cwd),
   /** O que mudou desde a foto, identificado pelo conteúdo, com o diff para a revisora. Só leitura. */

@@ -6,8 +6,11 @@
 import type { CheckStatus, Decision, TaskReason, TaskState, TeamTask } from './acceptance'
 
 export type CallRole = 'plan' | 'writer' | 'review'
-/** ok; error (a CLI falhou); stopped (Parar); deadline (prazo da tarefa); uncertain (SSH: fim remoto não confirmado). */
-export type CallStatus = 'ok' | 'error' | 'stopped' | 'deadline' | 'uncertain'
+/**
+ * ok; error (a CLI falhou); stopped (Parar); deadline (prazo da tarefa); uncertain (fim não confirmado: SSH caiu ou a ponte
+ * com o processo do app falhou); started (POST-008: despachada e sem fim registrado; o fim, quando chega, substitui o recibo).
+ */
+export type CallStatus = 'ok' | 'error' | 'stopped' | 'deadline' | 'uncertain' | 'started'
 
 export interface CallUsage {
   /** Entrada total da chamada, contando o que veio do cache: a mesma conta para todas as CLIs (ver usageOf). */
@@ -88,7 +91,8 @@ export interface TaskManifest {
     reason: TaskReason | null
     createdAt: number
     updatedAt: number
-    limits: { maxRounds: number; testTimeoutSec: number; totalMinutes: number | null; maxCalls: number | null; testConfigured: boolean }
+    /** grants: ampliações explícitas pedidas pela pessoa (POST-004); ausente em manifesto anterior. */
+    limits: { maxRounds: number; testTimeoutSec: number; totalMinutes: number | null; maxCalls: number | null; testConfigured: boolean; grants?: number }
     rounds: ManifestRound[]
     /** Chamadas auxiliares (título, resumo) durante a tarefa; null em tarefa antiga, sem registro. */
     helpers: number | null
@@ -105,7 +109,7 @@ export interface TaskManifest {
 }
 
 const ROLES: CallRole[] = ['plan', 'writer', 'review']
-const STATUSES: CallStatus[] = ['ok', 'error', 'stopped', 'deadline', 'uncertain']
+const STATUSES: CallStatus[] = ['ok', 'error', 'stopped', 'deadline', 'uncertain', 'started']
 const STATES: TaskState[] = ['running', 'verified', 'test_passed', 'delivered', 'answered', 'vetoed', 'pending', 'confirmed', 'cancelled', 'interrupted', 'superseded']
 const CHECKS: CheckStatus[] = ['not_configured', 'passed', 'failed', 'timed_out', 'cancelled', 'unknown', 'not_run']
 const DECISIONS: Decision[] = ['accept', 'revise', 'blocked']
@@ -152,7 +156,8 @@ export function buildManifest(task: TeamTask, o: { appVersion: string | null; ex
     format: 'volitt.task-manifest', v: 1, exportedAt: o.exportedAt ?? Date.now(), app: { version: o.appVersion ?? null },
     task: {
       id: task.id, attempt: task.attempt, revision: task.revision, state: task.state, reason: task.reason ?? null, createdAt: task.createdAt, updatedAt: task.updatedAt,
-      limits: { maxRounds: task.config.maxRounds, testTimeoutSec: task.config.timeoutSec, totalMinutes: minutes, maxCalls: task.budget?.maxCalls ?? null, testConfigured: !!task.config.command },
+      limits: { maxRounds: task.config.maxRounds, testTimeoutSec: task.config.timeoutSec, totalMinutes: minutes, maxCalls: task.budget?.maxCalls ?? null, testConfigured: !!task.config.command,
+        grants: task.grants?.length ?? 0 },
       rounds: task.rounds.map((r) => ({ revision: r.revision, change: r.change ?? null, check: r.check?.status ?? null, checkReason: r.check?.reason ?? null, review: r.review?.decision ?? null })),
       helpers
     },
@@ -201,7 +206,8 @@ export function parseManifest(text: string): TaskManifest | null {
   const k = m.task
   if (!isObj(k) || !token(k.id) || !int(k.attempt) || !int(k.revision) || !oneOf(STATES, k.state) || !code(k.reason) || !num(k.createdAt) || !num(k.updatedAt)) return null
   const l = k.limits
-  if (!isObj(l) || !int(l.maxRounds) || !int(l.testTimeoutSec) || !numOrNull(l.totalMinutes) || !(l.maxCalls === null || int(l.maxCalls)) || typeof l.testConfigured !== 'boolean') return null
+  if (!isObj(l) || !int(l.maxRounds) || !int(l.testTimeoutSec) || !numOrNull(l.totalMinutes) || !(l.maxCalls === null || int(l.maxCalls)) || typeof l.testConfigured !== 'boolean'
+    || !(l.grants === undefined || int(l.grants))) return null
   if (!Array.isArray(k.rounds) || !k.rounds.every(okRound) || !(k.helpers === null || int(k.helpers))) return null
   if (!Array.isArray(m.calls) || !m.calls.every(okCall)) return null
   const t = m.totals
@@ -211,7 +217,8 @@ export function parseManifest(text: string): TaskManifest | null {
     format: 'volitt.task-manifest', v: 1, exportedAt: m.exportedAt, app: { version: m.app.version },
     task: {
       id: k.id, attempt: k.attempt, revision: k.revision, state: k.state, reason: k.reason, createdAt: k.createdAt, updatedAt: k.updatedAt,
-      limits: { maxRounds: l.maxRounds, testTimeoutSec: l.testTimeoutSec, totalMinutes: l.totalMinutes, maxCalls: l.maxCalls, testConfigured: l.testConfigured },
+      limits: { maxRounds: l.maxRounds, testTimeoutSec: l.testTimeoutSec, totalMinutes: l.totalMinutes, maxCalls: l.maxCalls, testConfigured: l.testConfigured,
+        ...(l.grants !== undefined ? { grants: l.grants } : {}) },
       rounds: (k.rounds as ManifestRound[]).map((r) => ({ revision: r.revision, change: r.change, check: r.check, checkReason: r.checkReason, review: r.review })),
       helpers: k.helpers
     },

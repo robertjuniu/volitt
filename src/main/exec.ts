@@ -7,6 +7,7 @@ import { safeStorage } from 'electron'
 import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import type { AgentDef, CmdResult, Connection } from '../shared/types'
 import { getLang, t } from '../shared/i18n'
+import { CHEAP_MODEL, SUGGEST_MAX, suggestDestinations, type SuggestRequest, type SuggestResult } from '../shared/suggest'
 import { fingerprintOf, hostDest, verifyHostKey, type HostTrust, type HostVerdict } from './hostkeys'
 import { headBuffer, lineSplitter, tailBuffer } from './bounded'
 
@@ -439,24 +440,33 @@ export function pickHelpers(allowed: readonly string[] | undefined, paths: Parti
   })
 }
 
+/** Onde a pergunta avulsa encontra e roda a CLI (os testes trocam por provedores simulados). */
+export interface CheapDeps {
+  resolve: (cmd: string) => Promise<string | null>
+  run: (path: string, args: string[], stdin: string | null) => Promise<string | null>
+}
+const REAL: CheapDeps = { resolve: resolveLocal, run: (p, a, i) => runOnce(p, a, i) }
+
 /** Pergunta única ao modelo mais leve, com esforço baixo, da primeira CLI disponível entre as permitidas. Sem sessão salva quando a CLI permite. */
-async function askCheap(system: string, text: string, max: number, allowed?: readonly string[]): Promise<string | null> {
-  const body = text.slice(-8000)
+export async function askCheap(system: string, text: string, max: number, allowed: readonly string[], deps: CheapDeps = REAL): Promise<string | null> {
+  const run = deps.run
+  const body = text.slice(-SUGGEST_MAX)
   const both = `${system}\n\n${body}`
   const tries: [Helper, (p: string) => Promise<string | null>][] = [
-    ['claude', (p) => runOnce(p, ['-p', '--model', 'haiku', '--effort', 'low', '--no-session-persistence', '--output-format', 'text', '--system-prompt', system], body)],
+    ['claude', (p) => run(p, ['-p', '--model', CHEAP_MODEL.claude, '--effort', 'low', '--no-session-persistence', '--output-format', 'text', '--system-prompt', system], body)],
     ['codex', async (p) => {
       const outFile = join(tmpdir(), `volitt-${Date.now()}.txt`)
-      const ok = await runOnce(p, ['exec', '--ephemeral', '--skip-git-repo-check', '-m', 'gpt-6-luna', '-c', 'model_reasoning_effort="low"', '-c', 'sandbox_mode="read-only"', '-o', outFile, '-'], both)
+      const ok = await run(p, ['exec', '--ephemeral', '--skip-git-repo-check', '-m', CHEAP_MODEL.codex, '-c', 'model_reasoning_effort="low"', '-c', 'sandbox_mode="read-only"', '-o', outFile, '-'], both)
       try { return ok === null ? null : readFileSync(outFile, 'utf8') } catch { return null } finally { try { unlinkSync(outFile) } catch { /* já removido */ } }
     }],
-    ['agy', (p) => runOnce(p, ['-p', both, '--model', 'gemini-4-hydrogen-low', '--output-format', 'text'], null)],
+    ['agy', (p) => run(p, ['-p', both, '--model', CHEAP_MODEL.agy, '--output-format', 'text'], null)],
     // gemini costuma ser .cmd (shell): o texto vai pela entrada padrão, não como argumento.
-    ['gemini', (p) => runOnce(p, ['-m', 'gemini-2.5-flash', '-p', 'Siga as instruções da entrada.'], both)]
+    ['gemini', (p) => run(p, ['-m', CHEAP_MODEL.gemini, '-p', 'Siga as instruções da entrada.'], both)]
   ]
-  const want = HELPERS.filter((h) => (!allowed || allowed.includes(h)) && (!process.env.VOLITT_CHEAP || process.env.VOLITT_CHEAP === h)) // VOLITT_CHEAP: testar cada CLI isoladamente
+  // POST-012: sempre com lista; lista vazia não chama nenhuma CLI (o pedido avulso nunca tenta todas).
+  const want = HELPERS.filter((h) => allowed.includes(h) && (!process.env.VOLITT_CHEAP || process.env.VOLITT_CHEAP === h)) // VOLITT_CHEAP: testar cada CLI isoladamente
   const paths: Partial<Record<Helper, string | null>> = {}
-  for (const h of want) paths[h] = await resolveLocal(h)
+  for (const h of want) paths[h] = await deps.resolve(h)
   for (const { cmd, path } of pickHelpers(want, paths)) {
     const t = (await tries.find(([c]) => c === cmd)![1](path))?.trim()
     if (t) return t.slice(0, max)
@@ -466,24 +476,45 @@ async function askCheap(system: string, text: string, max: number, allowed?: rea
 
 /** Título curto (2 a 6 palavras). */
 export async function makeTitle(text: string, allowed?: readonly string[]): Promise<string | null> {
-  const t = await askCheap(TITLE_PROMPT(), text, 400, allowed)
+  const t = await askCheap(TITLE_PROMPT(), text, 400, allowed ?? [])
   return t?.split('\n')[0]?.replace(/^["'“”*#\s]+|["'“”*.\s]+$/g, '').slice(0, 60) || null
 }
 
 /** Resumo de uma conversa para a memória do projeto. */
-export const makeSummary = (text: string, allowed?: readonly string[]) => askCheap(SUMMARY_PROMPT(), text, 900, allowed)
+export const makeSummary = (text: string, allowed?: readonly string[]) => askCheap(SUMMARY_PROMPT(), text, 900, allowed ?? [])
 
 const SUGGEST_PROMPT = 'Você escolhe modelo e esforço para os dois agentes de programação de um projeto. Pese custo e dificuldade: trabalho simples e repetitivo pede modelo rápido e esforço baixo; arquitetura, bugs difíceis ou código grande pedem modelo forte e esforço alto. O coordenador revisa e planeja; o outro implementa. Use só ids que aparecem nas listas (effort vazio se o modelo não tiver esforço). Responda só com JSON, sem texto fora dele: {"a":{"model":"id","effort":"id"},"b":{"model":"id","effort":"id"},"porque":"uma frase curta em português"}'
 
-/** Sugestão de modelo/esforço para um projeto (lê a pasta local, se houver, para sentir o tamanho e o tipo). */
-export async function suggestSetup(text: string, path?: string): Promise<string | null> {
-  let folder = ''
+/**
+ * POST-012: o que a sugestão acrescenta da pasta, para a pessoa ver antes de enviar. Só lê, e só numa conexão local
+ * (conferida no cadastro salvo): nomes da raiz (até 60) e o começo do README (até 1.500 caracteres).
+ */
+export function suggestFolder(path: unknown, connectionId: unknown, state: unknown): { text: string; names: number; readme: string | null } {
+  const none = { text: '', names: 0, readme: null }
+  const conns = (state as { connections?: { id: string; kind: string }[] } | null)?.connections
+  if (typeof path !== 'string' || !path || conns?.find((c) => c.id === connectionId)?.kind !== 'local') return none
   try {
-    if (path && existsSync(path)) {
-      const names = readdirSync(path).filter((n) => !n.startsWith('.')).slice(0, 60)
-      const readme = names.find((n) => /^readme/i.test(n))
-      folder = `\n\nArquivos na raiz: ${names.join(', ')}` + (readme ? `\n\nInício do ${readme}:\n${readFileSync(join(path, readme), 'utf8').slice(0, 1500)}` : '')
-    }
-  } catch { /* pasta ilegível: sugere só pelo texto */ }
-  return askCheap(SUGGEST_PROMPT, text + folder, 1200)
+    if (!existsSync(path)) return none
+    const names = readdirSync(path).filter((n) => !n.startsWith('.')).slice(0, 60)
+    const readme = names.find((n) => /^readme/i.test(n)) ?? null
+    const text = `\n\nArquivos na raiz: ${names.join(', ')}` + (readme ? `\n\nInício do ${readme}:\n${readFileSync(join(path, readme), 'utf8').slice(0, 1500)}` : '')
+    return { text, names: names.length, readme }
+  } catch { return none } // pasta ilegível: sugere só pelo texto
+}
+
+/**
+ * Sugestão de modelo/esforço (POST-012): manda o texto que a pessoa viu só para o destino que ela escolheu, depois de
+ * conferir no cadastro salvo que esse destino é a CLI de um dos agentes do projeto, numa conexão local. Destino fora
+ * disso: nenhuma chamada. Destino que não responde: nenhuma outra CLI tenta no lugar (a tela volta para a escolha à mão).
+ */
+export async function suggestSetup(req: unknown, state: unknown, deps: CheapDeps = REAL): Promise<SuggestResult> {
+  const r = req as Partial<SuggestRequest> | null
+  if (!r || typeof r.text !== 'string' || !r.text.trim() || r.text.length > SUGGEST_MAX || typeof r.to !== 'string' || !Array.isArray(r.agentIds)
+    || !r.agentIds.every((x) => typeof x === 'string') || typeof r.connectionId !== 'string') return { ok: false, reason: 'invalid' }
+  const dests = suggestDestinations(state as Parameters<typeof suggestDestinations>[0], { agentIds: r.agentIds, connectionId: r.connectionId })
+  if (dests === 'remote') return { ok: false, reason: 'remote' }
+  const to = dests.find((d) => d.to === r.to)?.to
+  if (!to) return { ok: false, reason: 'not_allowed', to: r.to }
+  const out = await askCheap(SUGGEST_PROMPT, r.text, 1200, [to], deps)
+  return out ? { ok: true, text: out, to } : { ok: false, reason: 'unavailable', to }
 }

@@ -5,14 +5,14 @@
 // recusado (resposta atrasada não reatribui o recibo); uma decisão vale uma vez por revisão.
 // Puro: nada aqui lê relógio, disco ou rede (o horário vem no evento).
 import {
-  checkable, confirmTask, evaluateRound, evaluateWithoutReview, roundsAllowed, withCandidateChanged, withExtension, withLaterCheck, withOpinion,
-  type Brief, type CheckRecord, type Criterion, type ReviewRecord, type TaskReason, type TaskRound, type TaskState, type TeamTask
+  canExtend, checkable, confirmTask, evaluateRound, evaluateWithoutReview, roundsAllowed, withBinding, withCandidateChanged, withCriterion, withExtension, withGrant, withLaterCheck, withOpinion,
+  type Brief, type CheckRecord, type Criterion, type ReviewRecord, type TaskBinding, type TaskReason, type TaskRound, type TaskState, type TeamTask
 } from './acceptance'
 import type { CandidateSummary, Snapshot } from './candidate'
 import type { CallRecord } from './manifest'
 
 /** O que fica congelado no início (E1 · T06): tarefa, pasta, destino, configuração, orçamento, papéis e modo. */
-export type TaskStart = Pick<TeamTask, 'id' | 'goal' | 'attempt' | 'writer' | 'reviewer' | 'cwd' | 'connectionId' | 'profileId' | 'config' | 'budget' | 'noReviewer' | 'mode' | 'owner' | 'createdAt'>
+export type TaskStart = Pick<TeamTask, 'id' | 'goal' | 'attempt' | 'writer' | 'reviewer' | 'cwd' | 'connectionId' | 'profileId' | 'config' | 'budget' | 'noReviewer' | 'mode' | 'owner' | 'createdAt' | 'bind'>
 
 export type WriterReport = NonNullable<TeamTask['writerReport']>
 
@@ -51,6 +51,17 @@ export type TaskEventBody =
   | { type: 'opinion'; revision: number; review: ReviewRecord; afterReview?: string | null; after?: CandidateSummary }
   /** Mais uma rodada pedida pela pessoa sobre os achados que ela escolheu (E5 · T21). */
   | { type: 'extend'; revision: number; corrections: string[] }
+  /** Ampliação explícita pedida pela pessoa (POST-004): segunda opinião além do teto ou teste depois do prazo. */
+  | { type: 'grant'; revision: number; purpose: 'opinion' | 'check' }
+  /** A pessoa trocou o teste exigido por esta tarefa (revalidação de POST-001): decisão registrada, nada é confirmado. */
+  | { type: 'criterion'; revision: number; command: string; timeoutSec: number; authId?: string }
+  /** Tarefa anterior ao vínculo (revalidação de POST-002): a pessoa conferiu implementadora e pasta antes de corrigir. */
+  | { type: 'bind'; bind: TaskBinding }
+  /**
+   * A correção pedida pela pessoa parou antes de ser gravada porque o destino da tarefa mudou (POST-002): pendente com o
+   * motivo, sem rodada a mais. Fora do ciclo automático, só onde a correção podia ser pedida.
+   */
+  | { type: 'binding_drift'; revision: number; note: string }
   /** Uma tarefa mais nova da conversa passou a valer. */
   | { type: 'superseded' }
   /** O app fechou com a tarefa em andamento: estado incerto (pedir reconciliação). */
@@ -80,7 +91,7 @@ export type EventProblem =
   | 'refused'        // a regra do contrato não aceita agora (ex.: confirmar com veto)
 
 export const TASK_EVENT_TYPES: readonly TaskEventType[] = ['start', 'plan', 'base', 'call', 'round', 'delivered', 'check', 'review', 'decide', 'halt',
-  'confirm', 'candidate', 'later_check', 'opinion', 'extend', 'superseded', 'interrupted', 'controller_lost']
+  'confirm', 'candidate', 'later_check', 'opinion', 'extend', 'grant', 'criterion', 'bind', 'binding_drift', 'superseded', 'interrupted', 'controller_lost']
 const KNOWN = new Set<string>(TASK_EVENT_TYPES)
 /** Fatos do ciclo automático: só valem com a tarefa em andamento. */
 const LOOP = new Set<string>(['plan', 'base', 'round', 'delivered', 'check', 'review', 'decide', 'halt'])
@@ -127,6 +138,12 @@ function transition(t: TeamTask, ev: TaskEvent): TeamTask | EventProblem {
       return t.revision > 0 || t.base ? 'order' : { ...t, base: ev.base, updatedAt: at }
     case 'call': {
       const calls = t.calls ?? []
+      // POST-008: o fim de uma chamada iniciada substitui o recibo dela (uma tentativa, um recibo).
+      const open = calls.at(-1)
+      if (open?.status === 'started' && ev.call.n === open.n) {
+        if (ev.call.status === 'started' || ev.call.role !== open.role || ev.call.round !== open.round) return 'order'
+        return { ...t, calls: [...calls.slice(0, -1), ev.call], updatedAt: at }
+      }
       if (ev.call.n !== calls.length + 1) return 'order'
       return { ...t, calls: [...calls, ev.call], updatedAt: at }
     }
@@ -172,6 +189,8 @@ function transition(t: TeamTask, ev: TaskEvent): TeamTask | EventProblem {
     }
     case 'later_check':
       if (ev.revision !== t.revision || ev.check.revision !== t.revision) return 'stale_revision'
+      // O teste pelo cartão é sempre o que a tarefa exige (revalidação de POST-001): recibo de outro comando não entra.
+      if (t.config.command && ev.check.command !== undefined && ev.check.command !== t.config.command) return 'refused'
       return checkable(t) ? withLaterCheck(t, ev.check) : 'refused'
     case 'opinion': {
       if (ev.revision !== t.revision) return 'stale_revision'
@@ -183,6 +202,24 @@ function transition(t: TeamTask, ev: TaskEvent): TeamTask | EventProblem {
       const r = withExtension(t, ev.corrections, at)
       return r.applied ? r.task : 'refused'
     }
+    case 'grant': {
+      if (ev.revision !== t.revision) return 'stale_revision'
+      if (ev.purpose !== 'opinion' && ev.purpose !== 'check') return 'refused'
+      const r = withGrant(t, ev.purpose, at)
+      return r.applied ? r.task : 'refused'
+    }
+    case 'criterion': {
+      if (ev.revision !== t.revision) return 'stale_revision'
+      const r = withCriterion(t, { command: ev.command, timeoutSec: ev.timeoutSec, authId: ev.authId }, at)
+      return r.applied ? r.task : 'refused'
+    }
+    case 'bind': {
+      const r = withBinding(t, ev.bind, at)
+      return r.applied ? r.task : 'refused'
+    }
+    case 'binding_drift':
+      if (ev.revision !== t.revision) return 'stale_revision'
+      return canExtend(t) ? { ...t, state: 'pending', reason: 'binding_changed', note: ev.note, updatedAt: at } : 'refused'
     case 'superseded':
       return OPEN_STATES.has(t.state) ? { ...t, state: 'superseded', updatedAt: at } : 'refused'
     case 'interrupted':

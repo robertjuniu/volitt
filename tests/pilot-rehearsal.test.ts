@@ -3,13 +3,15 @@
 // Cobertura: transporte simulado (fake-cli.mjs no lugar do Codex), runner, parser, executor de testes e regras de
 // aceite reais; nenhum modelo nem CLI real. Restrito ao Windows local, como o fluxo automatizado.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { parseTrajectory } from '../eval/pilot/lib/manifest.ts'
 import { collect, evaluateAll, rateSimulated } from '../eval/pilot/lib/run.ts'
 import { scoreRun } from '../eval/pilot/lib/score-run.ts'
+import { preregHash } from '../eval/pilot/lib/paths.ts'
+import { renderReport } from '../eval/pilot/lib/report.ts'
 import { ORACLE_MARK, listFiles, loadTasks } from '../eval/pilot/lib/spec.ts'
 import { sha256 } from '../eval/pilot/lib/tree.ts'
 
@@ -132,5 +134,39 @@ describe('ensaio simulado de ponta a ponta', { skip }, () => {
     }
     assert.deepEqual(scoreRun(ROOT, out).analysis.integrity, [])
     assert.ok(existsSync(join(out, 'key.json')))
+  })
+
+  test('POST-005: a coleta é lida pela versão do pré-registro; uma coleta v1 continua com a leitura v1, rotulada', () => {
+    const s2 = scoreRun(ROOT, out)
+    assert.equal(s2.metrics, 'v2')
+    assert.match(renderReport(s2), /Métricas: v2/)
+    // A mesma coleta, como se tivesse sido feita com o pré-registro v1 (hashes refeitos de ponta a ponta).
+    const old = mkdtempSync(join(tmpdir(), 'volitt-pilot-v1-'))
+    try {
+      cpSync(out, old, { recursive: true, filter: (f) => !/[\\/](work|private)([\\/]|$)/.test(f.slice(out.length)) })
+      const v1Text = readFileSync(join(ROOT, 'eval', 'pilot', 'prereg-v1.json'), 'utf8')
+      const h2 = preregHash(readFileSync(join(out, 'prereg.json'), 'utf8')), h1 = preregHash(v1Text)
+      writeFileSync(join(old, 'prereg.json'), v1Text)
+      writeFileSync(join(old, 'plan.json'), readFileSync(join(old, 'plan.json'), 'utf8').replaceAll(h2, h1))
+      const index = JSON.parse(readFileSync(join(old, 'index.json'), 'utf8'))
+      index.prereg = h1
+      for (const m of index.manifests) {
+        const f = join(old, 'manifests', `${m.blind}.json`)
+        writeFileSync(f, readFileSync(f, 'utf8').replaceAll(h2, h1))
+        m.sha256 = sha256(readFileSync(f))
+      }
+      writeFileSync(join(old, 'index.json'), JSON.stringify(index, null, 1))
+      const s1 = scoreRun(ROOT, old)
+      assert.deepEqual([s1.metrics, s1.analysis.integrity], ['v1', []])
+      assert.match(renderReport(s1), /Métricas: v1 \(histórica/)
+      // Mesmos manifestos, mesmo desfecho no oráculo; só a leitura do aceite muda com a versão.
+      assert.deepEqual(s1.outcomes.map((o) => o.success), s2.outcomes.map((o) => o.success))
+      for (const o of s1.outcomes) assert.equal(o.v1.approved, o.flowState === 'verified' || o.flowState === 'test_passed', o.blind)
+      // Pré-registro v1 trocado continua acusado.
+      writeFileSync(join(old, 'prereg.json'), v1Text.replace('"seed": 20261208', '"seed": 1'))
+      assert.ok(scoreRun(ROOT, old).analysis.integrity.includes('o pré-registro da coleta não é o do repositório'))
+    } finally {
+      rmSync(old, { recursive: true, force: true })
+    }
   })
 })

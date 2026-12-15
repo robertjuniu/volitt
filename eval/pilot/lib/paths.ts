@@ -3,11 +3,15 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sha256 } from './tree'
 
-export interface Paths { root: string; pilot: string; tasks: string; prereg: string; fakeCli: string; overlays: string; scenarios: string }
+export interface Paths {
+  root: string; pilot: string; tasks: string; prereg: string; fakeCli: string; overlays: string; scenarios: string
+  /** Pré-registros por versão (POST-005): a vigente em prereg.json; as anteriores guardadas byte a byte. */
+  preregs: Record<number, string>
+}
 export function pathsOf(root: string): Paths {
   const pilot = join(root, 'eval', 'pilot')
   return {
-    root, pilot, tasks: join(pilot, 'tasks'), prereg: join(pilot, 'prereg.json'),
+    root, pilot, tasks: join(pilot, 'tasks'), prereg: join(pilot, 'prereg.json'), preregs: { 1: join(pilot, 'prereg-v1.json'), 2: join(pilot, 'prereg.json') },
     fakeCli: join(pilot, 'sim', 'fake-cli.mjs'), overlays: join(pilot, 'sim', 'overlays'), scenarios: join(pilot, 'sim', 'scenarios.json')
   }
 }

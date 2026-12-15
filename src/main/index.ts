@@ -6,10 +6,11 @@ import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import type { AgentDef, Connection, ImportConv, RunRequest, RunResult } from '../shared/types'
 import { setLang, systemLang, t, type Lang } from '../shared/i18n'
+import { knownFolder, resolveConnection, resolveRun, resolveTarget, routesOf, routeWhy, type RouteRefusal, type Routes } from '../shared/routes'
 import { parseAgyUsage } from './adapters'
 import { detect } from './detect'
 import { importMessages, scanImports } from './importer'
-import { closeSsh, learnedFingerprints, makeSummary, makeTitle, suggestSetup, openLoginTerminal, openTerminal, resumeArgs, runCli, runShell, setHostTrust, sshClient, sshDest } from './exec'
+import { closeSsh, learnedFingerprints, makeSummary, makeTitle, suggestFolder, suggestSetup, openLoginTerminal, openTerminal, resumeArgs, runCli, runShell, setHostTrust, sshClient, sshDest } from './exec'
 import { HostKeyStore } from './hostkeys'
 import { collectDiff, gitRunFor } from './gitdiff'
 import { addWorktree } from './worktree'
@@ -17,7 +18,8 @@ import { RunJournal } from './run-journal'
 import { TaskHost } from './task-host'
 import { createHash } from 'node:crypto'
 import { folderKey, WriterLocks } from './writers'
-import { writesWorkspace } from '../shared/review-access'
+import { writesWorkspace, type ReviewAccess } from '../shared/review-access'
+import { effectiveReadAccess, loadProofs, readCliConfig, readOnlyRefusal } from './read-access'
 import { answerPermission, runAgent, stopAll, stopRun } from './runner'
 import { inspectSkill, installSkill, listSkills, skillPath, type SkillPreview } from './skills'
 import { CheckAuthStore, runAuthorizedCheck, suggestCheck, type AuthorizeRequest, type RunCheckRequest } from './checks'
@@ -210,12 +212,19 @@ function syncShortcuts(icon: string) {
 /** O histórico abriu de um jeito diferente do normal: avisa uma vez, com onde ficou cada arquivo. Nada foi apagado. */
 function warnRecovered() {
   const l = loaded
-  if (!l || !win || (!l.corruptKept && l.source !== 'bak' && !l.newerFormat)) return
+  if (!l || !win || (!l.corruptKept && !l.bakKept && l.source !== 'bak' && !l.newerFormat)) return
+  // POST-016: o motivo aparece (ilegível ou estrutura que esta versão não abre) e cada original guardado tem o caminho.
+  const shape = l.problem === 'shape'
   const lines = [
-    l.corruptKept && l.source === 'bak' && t('O histórico estava ilegível. Abri a cópia de segurança da gravação anterior.'),
-    l.corruptKept && l.source === 'none' && t('O histórico estava ilegível e não havia cópia de segurança. O Volitt começou vazio.'),
+    l.corruptKept && l.source === 'bak' && (shape ? t('O histórico não tinha a estrutura que esta versão do Volitt abre. Abri a cópia de segurança da gravação anterior.')
+      : t('O histórico estava ilegível. Abri a cópia de segurança da gravação anterior.')),
+    l.source === 'none' && (l.corruptKept || l.bakKept) && (l.bakKept
+      ? t('Nem o histórico nem a cópia de segurança puderam ser abertos. O Volitt começou vazio; os dois arquivos ficaram guardados.')
+      : shape ? t('O histórico não tinha a estrutura que esta versão do Volitt abre e não havia cópia de segurança. O Volitt começou vazio.')
+        : t('O histórico estava ilegível e não havia cópia de segurança. O Volitt começou vazio.')),
     !l.corruptKept && l.source === 'bak' && t('O arquivo principal do histórico não estava lá. Abri a cópia de segurança da gravação anterior.'),
-    l.corruptKept && t('O arquivo ilegível ficou guardado em: {file}', { file: l.corruptKept }),
+    l.corruptKept && (shape ? t('O arquivo original ficou guardado em: {file}', { file: l.corruptKept }) : t('O arquivo ilegível ficou guardado em: {file}', { file: l.corruptKept })),
+    l.bakKept && t('A cópia de segurança que não abriu ficou guardada em: {file}', { file: l.bakKept }),
     l.newerFormat && t('Este histórico foi gravado por uma versão mais nova do Volitt (formato {n}).', { n: l.newerFormat }),
     l.newerFormat && l.backup && t('Uma cópia ficou guardada antes de qualquer mudança: {file}', { file: l.backup })
   ].filter(Boolean) as string[]
@@ -250,6 +259,12 @@ app.whenReady().then(() => {
   current = loaded.data
   // A tela recarregada recebe o que está em memória, que é o que foi gravado por último.
   handle('store:load', () => current)
+  // POST-020: cadastro de rotas. Começa pelo que está salvo; a tela reenvia a cada mudança de agentes, conexões ou
+  // destino de uma conversa. As operações com agente resolvem por ele, não pelo objeto que vem no pedido.
+  let routes: Routes = routesOf(current)
+  handle('store:routes', (_e, r: Routes) => { routes = r })
+  const refuseRoute = (why: RouteRefusal) => t('O pedido não corresponde ao cadastro de agentes e conexões ({why}). Nada foi executado: confira nas configurações e tente de novo.', { why: t(routeWhy(why)) })
+  const routeError = (why: RouteRefusal) => { console.warn(`[volitt] pedido fora do cadastro: ${why}`); return refuseRoute(why) }
   const save = (data: unknown) => { store!.save(data); current = data } // gravação atômica, com a anterior como cópia
   handle('store:stats', () => ({ ...store!.stats(), load: loaded && { source: loaded.source, corruptKept: loaded.corruptKept, backup: loaded.backup, newerFormat: loaded.newerFormat } }))
   // Anexos (prints colados): só saem por pedido, depois de conferir o uso, e vão para a Lixeira.
@@ -290,8 +305,24 @@ app.whenReady().then(() => {
   // Uma escritora por pasta (E3 · T13): execução que pode escrever reserva a pasta; outra que também escreve ali é
   // recusada antes de começar. Modo só leitura da matriz não reserva.
   const writers = new WriterLocks()
-  handle('agent:run', async (e, req: RunRequest) => {
-    const lock = writesWorkspace(req.agent.kind, req.mode) ? writers.acquire(folderKey(req.connection, req.cwd), req.paneKey) : null
+  // Leitura efetiva (POST-003): matriz, argumentos, configuração lida na pasta (só local) e prova registrada no main.
+  const proofsFile = join(app.getPath('userData'), 'read-proofs.json')
+  const readAccess = (agent: AgentDef, connection: Connection, cwd: string): ReviewAccess => effectiveReadAccess({ agent, connection, cwd },
+    { platform: process.platform, config: (a, dir) => (connection.kind === 'local' ? readCliConfig(a, dir) : null), proofs: () => loadProofs(proofsFile) })
+  handle('agent:readAccess', (_e, c: Connection, a: AgentDef, cwd: string) => {
+    const r = resolveTarget(routes, c, a)
+    return r.ok && knownFolder(routes, r.connection.id, cwd) ? readAccess(r.agent, r.connection, cwd) : { ok: false, reason: 'unknown_agent' }
+  }, () => ({ ok: false, reason: 'read_unproven' }))
+  handle('agent:run', async (e, asked: RunRequest) => {
+    // POST-020: agente, conexão e pasta pelo cadastro; pedido que não bate é recusado antes de reservar ou executar.
+    const routed = resolveRun(routes, asked)
+    if (!routed.ok) return { ok: false, text: '', error: routeError(routed.reason) }
+    const req = routed.req
+    // Planejamento e revisão da Equipe só com leitura efetiva; modo de leitura sem prova não dispensa a reserva de escritora.
+    const access = readAccess(req.agent, req.connection, req.cwd)
+    const refused = readOnlyRefusal(req, access)
+    if (refused) return { ok: false, text: '', error: t('A coordenadora não planeja nem revisa sozinha nesta combinação: a leitura exclusiva não foi comprovada ({why}). Confira você a alteração.', { why: refused }) }
+    const lock = writesWorkspace(req.agent.kind, req.mode) || !access.ok ? writers.acquire(folderKey(req.connection, req.cwd), req.paneKey) : null
     if (lock && !lock.ok) {
       const who = lock.owner.split(':')[0] === req.paneKey.split(':')[0] ? t('o outro lado desta conversa') : t('outra conversa')
       return { ok: false, text: '', error: t('Outro agente já está escrevendo nesta pasta ({who}). Para não haver duas escritoras, espere ele terminar, use um modo só leitura neste lado ou separe uma branch para ele.', { who }) }
@@ -321,7 +352,10 @@ app.whenReady().then(() => {
   handle('task:snapshot', () => (TASK_HOST ? taskHost.snapshot() : []))
   handle('agent:stop', (_e, runId: string) => stopRun(runId))
   handle('agent:permission', (_e, runId: string, requestId: string, allow: boolean) => answerPermission(runId, requestId, allow))
-  handle('agent:detect', (_e, c: Connection, a: AgentDef) => detect(c, a))
+  handle('agent:detect', (_e, c: Connection, a: AgentDef) => {
+    const r = resolveTarget(routes, c, a)
+    return r.ok ? detect(r.connection, r.agent) : { agentId: a.id, found: false, error: routeError(r.reason) }
+  })
   // Título e resumo (E4 · T18): só com as CLIs que a conversa já usa (lista vinda da interface, conferida na regra).
   handle('agent:title', (_e, text: string, helpers?: string[]) => makeTitle(String(text ?? ''), helpers ?? []))
   handle('agent:summary', (_e, text: string, helpers?: string[]) => makeSummary(String(text ?? ''), helpers ?? []))
@@ -333,19 +367,30 @@ app.whenReady().then(() => {
     try { writeFileSync(r.filePath, json, 'utf8'); return { ok: true, path: r.filePath } }
     catch (e: any) { return { ok: false, error: String(e?.message ?? e) } }
   })
-  handle('agent:suggest', (_e, text: string, path?: string) => suggestSetup(String(text ?? ''), typeof path === 'string' ? path : undefined))
+  // POST-012: só o destino escolhido, conferido no cadastro salvo (agentes do projeto, conexão local); a pasta só é lida
+  // para a prévia que a pessoa vê antes de enviar.
+  handle('agent:suggest', (_e, req: unknown) => suggestSetup(req, current))
+  handle('agent:suggestFolder', (_e, path: unknown, connectionId: unknown) => suggestFolder(path, connectionId, current))
   // Branch separada para um lado: git worktree ao lado do repositório (<repo>-volitt/<branch>), com argumentos
   // fixos (src/main/worktree.ts), sem shell local.
-  handle('git:worktree', (_e, c: Connection, path: string, branch: string) =>
-    addWorktree(gitRunFor(c, path, 60000), branch).catch((e) => ({ ok: false, error: String(e?.message ?? e) })),
+  handle('git:worktree', (_e, c: Connection, path: string, branch: string) => {
+    const r = resolveConnection(routes, c)
+    if (!r.ok || !knownFolder(routes, r.connection.id, path)) return { ok: false, error: routeError(r.ok ? 'destination_changed' : r.reason) }
+    return addWorktree(gitRunFor(r.connection, path, 60000), branch).catch((e) => ({ ok: false, error: String(e?.message ?? e) }))
+  },
   () => ({ ok: false, error: t('Não deu para criar a branch.') }))
   handle('agent:codexContext', (_e, id: string) => { try { return codexContext(String(id)) } catch { return null } })
-  handle('agent:terminal', (_e, c: Connection, a: AgentDef, cwd: string, sessionId?: string) =>
-    openTerminal(c, a, resumeArgs(a.kind, a.command, sessionId), cwd, 'sessão').then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message ?? e) })))
+  handle('agent:terminal', (_e, c: Connection, a: AgentDef, cwd: string, sessionId?: string) => {
+    const r = resolveTarget(routes, c, a)
+    if (!r.ok || !knownFolder(routes, r.connection.id, cwd)) return { ok: false, error: routeError(r.ok ? 'destination_changed' : r.reason) }
+    return openTerminal(r.connection, r.agent, resumeArgs(r.agent.kind, r.agent.command, sessionId), cwd, 'sessão').then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message ?? e) }))
+  })
   // Extensões: só subcomandos de gerenciamento (mcp, plugin) da CLI do agente.
   handle('ext:run', (_e, c: Connection, a: AgentDef, args: string[]) => {
     if (!Array.isArray(args) || !args.every((x) => typeof x === 'string') || !['mcp', 'plugin'].includes(args[0])) return { code: -1, stdout: '', stderr: t('Comando não permitido.'), timedOut: false, durationMs: 0 }
-    return runCli(c, a, args, 90000)
+    const r = resolveTarget(routes, c, a)
+    if (!r.ok) return { code: -1, stdout: '', stderr: routeError(r.reason), timedOut: false, durationMs: 0 }
+    return runCli(r.connection, r.agent, args, 90000)
   })
   // Skills locais (pasta de skills da CLI): listar, adicionar uma pasta com SKILL.md, mandar para a Lixeira.
   handle('skills:list', (_e, flavor: string) => listSkills(flavor))
@@ -375,18 +420,28 @@ app.whenReady().then(() => {
   })
   // Cota da conta (hoje só o Antigravity informa por comando).
   handle('usage:fetch', async (_e, c: Connection, a: AgentDef) => {
-    if (!/(^|[\/])agy(.exe)?$/i.test(a.command)) return null
-    const r = await runCli(c, a, ['usage', '--json'], 30000)
+    const to = resolveTarget(routes, c, a)
+    if (!to.ok) { routeError(to.reason); return null }
+    if (!/(^|[\/])agy(.exe)?$/i.test(to.agent.command)) return null
+    const r = await runCli(to.connection, to.agent, ['usage', '--json'], 30000)
     const w = parseAgyUsage(r.stdout)
     return w.length ? w : null
   })
   handle('import:scan', () => scanImports())
   handle('import:messages', (_e, source: ImportConv['source'], id: string) => importMessages(source, String(id)))
-  handle('agent:login', (_e, c: Connection, a: AgentDef) => openLoginTerminal(c, a).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message ?? e) })))
+  handle('agent:login', (_e, c: Connection, a: AgentDef) => {
+    const r = resolveTarget(routes, c, a)
+    if (!r.ok) return { ok: false, error: routeError(r.reason) }
+    return openLoginTerminal(r.connection, r.agent).then(() => ({ ok: true }), (e) => ({ ok: false, error: String(e?.message ?? e) }))
+  })
 
   const shellKills = new Map<string, () => void>()
   // Sem canal genérico de shell (E3 · T14): o diff usa comandos git fixos (git:diff) e o teste do projeto, o comando autorizado (check:run).
-  handle('git:diff', (_e, c: Connection, cwd: string) => collectDiff(c, cwd), () => ({ ok: false, text: '', stat: '', paths: [] }))
+  handle('git:diff', (_e, c: Connection, cwd: string) => {
+    const r = resolveConnection(routes, c)
+    if (!r.ok || !knownFolder(routes, r.connection.id, cwd)) return { ok: false, text: '', stat: '', paths: [], error: routeError(r.ok ? 'destination_changed' : r.reason) }
+    return collectDiff(r.connection, cwd)
+  }, () => ({ ok: false, text: '', stat: '', paths: [] }))
   handle('shell:stop', (_e, stopId: string) => { shellKills.get(stopId)?.() })
 
   // Teste do projeto (caminho novo): só a janela principal pede; comando, tempo e projeto vêm da autorização
@@ -439,7 +494,9 @@ app.whenReady().then(() => {
     return { ok: true, removed: hostKeys.forget(dest) }
   })
   handle('ssh:dirExists', async (_e, c: Connection, path: string) => {
-    const r = await runShell(c, path, 'pwd', 15000)
+    const to = resolveConnection(routes, c)
+    if (!to.ok) return { ok: false, error: routeError(to.reason) }
+    const r = await runShell(to.connection, path, 'pwd', 15000)
     return r.code === 0 ? { ok: true, path: r.stdout.trim() } : { ok: false, error: r.stderr.trim() }
   })
 

@@ -227,10 +227,13 @@ describe('shareContext', () => {
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)
   })
 
-  test('texto do outro lado acima de 8000 caracteres fica com o fim', () => {
+  // POST-011: antes ficava só o fim (o começo sumia sem aviso); agora começo e fim, com o corte dito no texto.
+  test('resposta do outro lado acima do limite leva começo e fim, com o corte sinalizado', () => {
     const c = makeConv({ panes: [makePane('claude', [msg('agent', 'início' + 'y'.repeat(9000), 1)]), makePane('codex')] })
     const out = shareContext(makeState(), c, 1)
-    assert.equal(out, `${PEER}\n…${'y'.repeat(8000)}`)
+    assert.ok(out.startsWith(`${PEER}\nClaude CLI: início`))
+    assert.match(out, /\n\[… \d+ caracteres omitidos desta resposta …\]\ny+$/)
+    assert.ok(out.length < 3300)
   })
 
   test('resumos novos de outras conversas do mesmo projeto vêm antes', () => {

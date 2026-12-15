@@ -4,6 +4,7 @@
 import { parseManifest } from '../shared/manifest'
 import type { AdapterKind, AgentDef, Connection, RunRequest } from '../shared/types'
 import { isAppUrl, type AppOrigin } from '../shared/url-policy'
+import { SUGGEST_HELPERS } from '../shared/suggest'
 
 /** Quem mandou a mensagem, já lido do evento do Electron. */
 export interface SenderInfo {
@@ -26,6 +27,7 @@ const strList = (x: unknown, n = 200, max = 4096) => Array.isArray(x) && x.lengt
 const KINDS: AdapterKind[] = ['claude', 'codex', 'gemini', 'acp', 'plain']
 const DAY_MS = 24 * 3600 * 1000
 /** Auxiliares que a conversa permite (E4 · T18): nomes conhecidos, sem repetição. */
+const SUGGEST_TO: readonly string[] = SUGGEST_HELPERS
 const helperList = (x: unknown) => x === undefined || (Array.isArray(x) && x.length <= 4 && new Set(x).size === x.length && x.every((h) => ['claude', 'codex', 'agy', 'gemini'].includes(h as string)))
 
 /** Conexão: local, ou SSH com endereço e campos do tipo certo (dados antigos sem nome continuam valendo). */
@@ -73,8 +75,15 @@ const isRecord = (x: unknown) => isObj(x)
  * Regra de forma de cada canal (argumentos depois do evento). O main ainda confere escopo e estado por conta própria
  * (autorização do teste, pasta do candidato, skill dentro da pasta de skills).
  */
+/** POST-020: cadastro de rotas (agentes, conexões e o destino de cada lado), só com a forma esperada. */
+export const isRoutes = (r: unknown): boolean => isObj(r) && Array.isArray(r.agents) && r.agents.length <= 200 && r.agents.every(isAgentDef)
+  && Array.isArray(r.connections) && r.connections.length <= 200 && r.connections.every(isConnection)
+  && Array.isArray(r.convs) && r.convs.length <= 20_000 && r.convs.every((c) => isObj(c) && id(c.id) && id(c.connectionId) && str(c.path)
+    && Array.isArray(c.panes) && c.panes.length === 2 && c.panes.every((p) => isObj(p) && id(p.agentId) && optStr(p.cwd)))
+
 export const PAYLOADS: Record<string, (a: unknown[]) => boolean> = {
   'store:load': none,
+  'store:routes': ([r]) => isRoutes(r),
   'store:save': ([d]) => isStoreData(d),
   'store:saveSync': ([d]) => isStoreData(d),
   'store:stats': none,
@@ -93,11 +102,15 @@ export const PAYLOADS: Record<string, (a: unknown[]) => boolean> = {
   'task:snapshot': none,
   'agent:permission': ([r, q, allow]) => id(r) && id(q) && bool(allow),
   'agent:detect': ([c, a]) => isConnection(c) && isAgentDef(a),
+  // Leitura efetiva da coordenadora (POST-003): o main decide pela combinação e pela configuração da pasta.
+  'agent:readAccess': ([c, a, p]) => isConnection(c) && isAgentDef(a) && str(p),
   'agent:title': ([t, h]) => str(t, 200_000) && helperList(h),
   'agent:summary': ([t, h]) => str(t, 200_000) && helperList(h),
   // Exportação do manifesto (E4 · T17): só um manifesto válido, e o id da tarefa para o nome do arquivo.
   'task:saveManifest': ([json, taskId]) => str(json, 2_000_000) && parseManifest(json) !== null && id(taskId) && /^[\w-]+$/.test(String(taskId)),
-  'agent:suggest': ([t, p]) => str(t, 200_000) && optStr(p),
+  // POST-012: texto que a pessoa viu (até 8.000), um destino da lista fixa, os agentes do projeto e a conexão.
+  'agent:suggest': ([r]) => isObj(r) && str(r.text, 8000) && SUGGEST_TO.includes(r.to as string) && Array.isArray(r.agentIds) && r.agentIds.length <= 4 && r.agentIds.every((x) => id(x)) && id(r.connectionId),
+  'agent:suggestFolder': ([p, c]) => str(p) && id(c),
   'agent:codexContext': ([s]) => id(s),
   'agent:terminal': ([c, a, cwd, s]) => isConnection(c) && isAgentDef(a) && str(cwd) && optStr(s, 300),
   'agent:login': ([c, a]) => isConnection(c) && isAgentDef(a),

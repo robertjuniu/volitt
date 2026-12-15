@@ -107,8 +107,10 @@ describe('avaliação sem revisora e pasta lida depois do parecer', () => {
   test('pendência sem revisora permite a conferência humana; teste depois da entrega reavalia só com os fatos do host', () => {
     const task = { v: 1, id: 't', goal: 'g', attempt: 1, revision: 1, state: 'pending', reason: 'reviewer_unrestricted', noReviewer: 'no_read_only_mode', createdAt: 0, updatedAt: 0,
       writer: 'w', reviewer: 'r', cwd: 'C:/p', connectionId: 'local', config: { command: 'npm test', timeoutSec: 600, maxRounds: 3 }, criteria: [], rounds: [{ revision: 1 }],
-      delivered: true, change: 'yes', check: { status: 'not_configured', origin: 'host', revision: 1, at: 1 } } as unknown as TeamTask
+      delivered: true, change: 'yes', check: passed } as unknown as TeamTask
+    // Com comando configurado, a conferência humana existe depois de o teste passar nesta versão (POST-001).
     assert.equal(canConfirm(task), true)
+    assert.equal(canConfirm({ ...task, check: undefined }), false)
     const failed = withLaterCheck(task, { status: 'failed', origin: 'host', revision: 1, command: 'npm test', exitCode: 1, at: 2 })
     assert.equal(failed.state, 'vetoed')
     assert.equal(canConfirm(failed), false)

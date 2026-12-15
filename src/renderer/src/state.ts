@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { modelLabel } from '../../main/adapters'
 import type { AgentDef, CliCommand, Connection, Detection, Option, UsageSnapshot } from '../../shared/types'
 import type { TeamTask } from '../../shared/acceptance'
+import { routesOf, routesSig } from '../../shared/routes'
 import type { Api } from '../../preload'
 
 declare global { interface Window { api: Api } }
@@ -43,7 +44,8 @@ export interface Pane extends PaneCfg {
   /** Até quando este lado já recebeu o que foi dito do outro lado e a memória do projeto. */
   peerSeenAt?: number; memSeenAt?: number
   /** Troca de agente: o que o anterior fez neste lado, entregue na próxima mensagem ao novo. */
-  handoff?: { from: string; summary?: string; recent: string; intro?: string }
+  /** Repasse da troca de agente ou de pasta. POST-018: id da troca; só o resumo pedido para ela é gravado aqui. */
+  handoff?: { id?: string; from: string; summary?: string; recent: string; intro?: string }
   /** Este lado já recebeu a apresentação do Volitt nesta sessão. */
   introduced?: boolean
   /** Pasta própria deste lado (git worktree) e a branch dela; sem isso, usa a pasta da conversa. */
@@ -117,7 +119,11 @@ export interface AppState {
   activeId?: string
 }
 
-export type ModelEfforts = NonNullable<Detection['efforts']>
+/**
+ * Esforços por modelo. POST-013: o lido no diagnóstico guarda a origem (source) e a versão da CLI; sem source, é a
+ * tabela do app. Na conexão local fica na chave do agente (é o que a tela de modelos lê); por SSH, em `conexão:agente`.
+ */
+export type ModelEfforts = NonNullable<Detection['efforts']> & { source?: 'detect'; version?: string }
 
 // Modelos conhecidos (aparecem na hora). O diagnóstico do CLI atualiza a lista quando surgir modelo novo.
 const LMHX = ['low', 'medium', 'high', 'xhigh'], LMH = ['low', 'medium', 'high'], UP_TO_ULTRA = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
@@ -155,7 +161,8 @@ export const DEFAULT_AGENTS: AgentDef[] = [
   { id: 'codex', name: 'Codex', kind: 'codex', command: 'codex', args: [], builtin: true }
 ]
 
-const defaults = (): AppState => ({
+/** Estado inicial; também o que preenche campos ausentes de um histórico antigo ao abrir. */
+export const defaults = (): AppState => ({
   version: 1,
   settings: { theme: 'system', fontSize: 14, sidebarOpen: true, split: 0.5, showThinking: false, closeToTray: true, lastCfg: {}, sidebarWidth: 248, activityOpen: true, activityWidth: 232, autoStart: false, rightTab: 'activity', previewFull: false, userName: '', userAvatar: '' },
   connections: [LOCAL],
@@ -168,6 +175,43 @@ const defaults = (): AppState => ({
   modelEfforts: Object.fromEntries(Object.entries(KNOWN_MODELS).map(([k, v]) => [k, v.efforts])),
   cliCommands: {}
 })
+
+/** POST-013: onde fica o catálogo de esforços de um agente numa conexão (veja ModelEfforts). */
+export const catalogKey = (s: Pick<AppState, 'connections'>, connectionId: string, agentId: string) =>
+  s.connections.find((c) => c.id === connectionId)?.kind === 'ssh' ? usageKey(connectionId, agentId) : agentId
+
+/**
+ * Resultado de um diagnóstico no estado (o App chama ao terminar cada um). POST-013: o catálogo fica com a conexão e a
+ * versão em que foi lido; um diagnóstico novo sem catálogo apaga o que veio de um diagnóstico anterior nessa conexão
+ * (na local, volta a tabela do app). Comandos e a lista de modelos seguem como antes.
+ */
+export function withDetection(st: AppState, connectionId: string, agentId: string, r: Detection): AppState {
+  let next = st
+  if (r.commands?.length) next = { ...next, cliCommands: { ...next.cliCommands, [agentId]: r.commands } }
+  if (r.models?.length) next = { ...next, learnedModels: { ...next.learnedModels, [agentId]: r.models } }
+  const key = catalogKey(next, connectionId, agentId)
+  if (r.efforts) return { ...next, modelEfforts: { ...next.modelEfforts, [key]: { ...r.efforts, source: 'detect', ...(r.version ? { version: r.version } : {}) } } }
+  if (r.found && next.modelEfforts[key]?.source === 'detect') {
+    const me = { ...next.modelEfforts }
+    const known = key === agentId ? KNOWN_MODELS[agentId]?.efforts : undefined
+    if (known) me[key] = known
+    else delete me[key]
+    next = { ...next, modelEfforts: me }
+  }
+  return next
+}
+
+/**
+ * Troca de agente ou de pasta num lado (App.restartSide): sessão nova, apresentação de novo e o repasse com um id
+ * próprio (POST-018). Devolve o id para o resumo pedido agora só valer para esta troca.
+ */
+export function restartPane(s: AppState, convId: string, idx: 0 | 1, patch: Partial<Pane>, handoff?: Omit<NonNullable<Pane['handoff']>, 'id' | 'summary'>, id = uid()) {
+  const h = handoff ? { ...handoff, id } : undefined
+  return { state: mapPane(s, convId, idx, (p) => ({ ...p, ...patch, sessionId: undefined, sessionKey: undefined, handoff: h, ctx: undefined, introduced: false })), handoffId: h?.id }
+}
+/** Resumo de uma troca (POST-018): gravado só se o repasse do lado ainda é o daquela troca; atrasado, é descartado. */
+export const withSideSummary = (s: AppState, convId: string, idx: 0 | 1, handoffId: string, summary: string) =>
+  mapPane(s, convId, idx, (p) => (p.handoff?.id === handoffId ? { ...p, handoff: { ...p.handoff, summary } } : p))
 
 export const paneCfg = (agentId: string, s?: AppState): PaneCfg => ({ agentId, model: '', effort: '', mode: '', ...s?.settings.lastCfg?.[agentId] })
 
@@ -186,6 +230,7 @@ export function newConversation(o: { connectionId: string; path: string; a: Pane
 export function useAppState() {
   const [state, setState] = useState<AppState | null>(null)
   const saveTimer = useRef<number | undefined>(undefined)
+  const routesSent = useRef('')
 
   useEffect(() => {
     Promise.all([api.loadStore(), hostView()]).then(([saved, host]: [AppState | null, HostView]) => {
@@ -203,6 +248,16 @@ export function useAppState() {
         learnedModels: { ...d.learnedModels, ...saved.learnedModels }, modelEfforts: { ...d.modelEfforts, ...saved.modelEfforts }, cliCommands: saved.cliCommands ?? {} })
     })
   }, [])
+
+  // POST-020: o main resolve agente, conexão e pasta por este cadastro. Vai na hora (efeito de layout, antes de qualquer
+  // pedido feito a partir do estado novo), e só quando muda; a gravação no disco continua com o intervalo de 0,7 s.
+  useLayoutEffect(() => {
+    if (!state) return
+    const routes = routesOf(state), sig = routesSig(routes)
+    if (sig === routesSent.current) return
+    routesSent.current = sig
+    void api.syncRoutes(routes)
+  }, [state])
 
   useEffect(() => {
     if (!state) return

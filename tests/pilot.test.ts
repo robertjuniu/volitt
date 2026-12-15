@@ -114,7 +114,10 @@ describe('desfecho por trajetória', () => {
 
   test('aprovação falsa, deterioração, defeito crítico e estouro do teto', () => {
     const base = { arm: 'C' as Arm, class: 'local' as const, expect: 'change' as const, asked: null, maxCalls: 3 }
-    const fa = outcomeOf(mf(), { ...base, final: oracle({ goal: 'fail' }), pre: null })
+    // POST-005: test_passed não é aceite (v2); a leitura v1 continua guardada. A aprovação falsa v2 vem de verified.
+    const tp = outcomeOf(mf(), { ...base, final: oracle({ goal: 'fail' }), pre: null })
+    assert.deepEqual([tp.approved, tp.falseApproval, tp.v1.falseApproval], [false, false, true])
+    const fa = outcomeOf(mf({ flow: { state: 'verified', reason: null } }), { ...base, final: oracle({ goal: 'fail' }), pre: null })
     assert.equal(fa.approved, true); assert.equal(fa.success, false); assert.equal(fa.falseApproval, true)
     const pre = { digest: H('9'), changed: 1, patchHash: null, patchBytes: 0 }
     const det = outcomeOf(mf({ candidates: { pre, final: mf().candidates.final } }), { ...base, pre: oracle({ stage: 'pre', digest: H('9') }), final: oracle({ goal: 'fail' }) })
@@ -156,7 +159,8 @@ const planned = IDS.flatMap((task) => ARMS.map((arm) => ({ blind: `J${task}${arm
 function oc(task: string, arm: Arm, success: boolean, o: Partial<Outcome> = {}): Outcome {
   return {
     blind: `J${task}${arm}`, seq: 1, block: 1, task, class: 'local', expect: expectOf(task), arm, end: 'completed', calls: arm === 'A' ? 1 : 2,
-    elapsedMs: 100, flowState: success ? 'test_passed' : 'pending', flowReason: null, approved: success, publicCheckFailed: false,
+    elapsedMs: 100, flowState: success ? 'verified' : 'pending', flowReason: null, publicPass: success, publicFalsePass: false, accept: success ? 'automatic' : 'none',
+    approved: success, publicCheckFailed: false, v1: { approved: success, falseApproval: false },
     success, preSuccess: arm === 'A' ? null : false, falseApproval: false, deteriorated: false, critical: false, external: false,
     instrument: [], missing: [], ...o
   }

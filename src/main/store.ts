@@ -29,6 +29,10 @@ export interface LoadResult {
   backup: string | null
   /** Versão do formato encontrada, quando maior que a deste app. */
   newerFormat: number | null
+  /** POST-016: por que o principal não abriu (JSON ilegível ou estrutura que a tela não abre); null quando abriu ou faltava. */
+  problem: 'unreadable' | 'shape' | null
+  /** POST-016: cópia de segurança que também não abriu, guardada ao lado (a próxima gravação a sobrescreveria). */
+  bakKept: string | null
 }
 
 const stamp = (now: number) => new Date(now).toISOString().replace(/[:.]/g, '-')
@@ -39,25 +43,45 @@ const parse = (file: string): { ok: true; data: any } | { ok: false } => {
   } catch { return { ok: false } }
 }
 
+const obj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'object' && !Array.isArray(x)
+/**
+ * POST-016: o mínimo que a tela precisa para abrir o histórico (useAppState): listas de agentes, conexões e conversas,
+ * cada conversa com painéis e mensagens. Perfis e configurações podem faltar (históricos antigos): os padrões da tela
+ * preenchem; com outro tipo, não abre.
+ */
+export function storeShape(d: unknown): boolean {
+  if (!obj(d) || !Array.isArray(d.agents) || !Array.isArray(d.connections) || !Array.isArray(d.conversations)) return false
+  if ((d.settings !== undefined && !obj(d.settings)) || (d.profiles !== undefined && !Array.isArray(d.profiles))) return false
+  return d.agents.every(obj) && d.connections.every(obj) && d.conversations.every((c: unknown) => obj(c) && Array.isArray(c.panes) && c.panes.length >= 1
+    && c.panes.every((p: unknown) => obj(p) && Array.isArray(p.messages) && p.messages.every((m: unknown) => obj(m) && (m.status !== 'streaming' || Array.isArray(m.parts)))))
+}
+const usable = (file: string): { ok: true; data: any } | { ok: false; why: 'unreadable' | 'shape' } => {
+  const p = parse(file)
+  return !p.ok ? { ok: false, why: 'unreadable' } : storeShape(p.data) ? p : { ok: false, why: 'shape' }
+}
+
 /**
  * Abre o histórico sem nunca perder o que está em disco. `appVersion` é a versão do app que vai gravar; se for outra
  * que a última que gravou, uma cópia validada fica guardada antes (desfazer uma atualização não perde dados).
  */
 export function loadStore(main: string, appVersion: string, now = Date.now()): LoadResult {
   const f = storeFiles(main)
-  const r: LoadResult = { data: null, source: 'none', corruptKept: null, backup: null, newerFormat: null }
+  const r: LoadResult = { data: null, source: 'none', corruptKept: null, backup: null, newerFormat: null, problem: null, bakKept: null }
+  // Ilegível ou sem a estrutura que a tela abre: sai do caminho (a próxima gravação não o sobrescreve) e fica guardado.
+  const aside = (file: string, name: string, why: 'unreadable' | 'shape') => {
+    const to = join(f.dir, `${name}.${why === 'shape' ? 'incompativel' : 'ilegivel'}-${stamp(now)}.json`)
+    try { renameSync(file, to); return to } catch { return null }
+  }
   if (existsSync(f.main)) {
-    const p = parse(f.main)
+    const p = usable(f.main)
     if (p.ok) { r.data = p.data; r.source = 'main' }
-    else {
-      // Ilegível: sai do caminho (a próxima gravação não o sobrescreve) e fica guardado para conferência.
-      r.corruptKept = join(f.dir, `${basename(f.main, '.json')}.ilegivel-${stamp(now)}.json`)
-      try { renameSync(f.main, r.corruptKept) } catch { r.corruptKept = null }
-    }
+    else { r.problem = p.why; r.corruptKept = aside(f.main, basename(f.main, '.json'), p.why) }
   }
   if (!r.data && existsSync(f.bak)) {
-    const p = parse(f.bak)
+    const p = usable(f.bak)
     if (p.ok) { r.data = p.data; r.source = 'bak' }
+    // POST-016: a cópia que não abre também fica guardada; sem isso, a segunda gravação a substituiria.
+    else r.bakKept = aside(f.bak, basename(f.bak, '.json'), p.why)
   }
   if (!r.data) return r
   const fmt = Number(r.data.version)

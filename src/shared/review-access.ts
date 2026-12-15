@@ -2,6 +2,9 @@
 // numa combinação (CLI, conexão, sistema) em que o modo de leitura foi conferido. Fora dela, a Equipe não planeja
 // nem revisa por conta própria: a implementadora recebe o objetivo e a pessoa confere a entrega.
 //
+// POST-003: esta matriz é só a condição necessária. O nome do modo não prova leitura: quem decide é o processo
+// principal (src/main/read-access.ts), pela configuração efetiva e por uma prova registrada para a combinação.
+//
 // | CLI    | Modo pedido ao CLI                | Base da restrição                                                      | Windows local | SSH / outro sistema |
 // |--------|-----------------------------------|------------------------------------------------------------------------|---------------|---------------------|
 // | claude | --permission-mode dontAsk         | ferramenta sem regra prévia é negada (regras "allow" do usuário valem)  | sim           | não conferido       |
@@ -18,6 +21,8 @@ import type { AdapterKind } from './types'
 export const READ_ONLY_MODE: Partial<Record<AdapterKind, string>> = { claude: 'dontAsk', codex: 'read-only', gemini: 'default' }
 
 export type ReviewAccessRefusal = 'unknown_agent' | 'no_read_only_mode' | 'transport_unverified' | 'platform_unverified'
+  | 'read_unproven'     // POST-003: a leitura exclusiva desta combinação não foi comprovada (sem prova ou configuração ilegível)
+  | 'config_permissive' // POST-003: argumentos ou configuração do CLI liberam escrita ou comandos sem perguntar
 export type ReviewAccess = { ok: true; mode: string } | { ok: false; reason: ReviewAccessRefusal }
 
 /**

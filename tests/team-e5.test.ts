@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, describe, test } from 'node:test'
 import type { AppState } from '../src/renderer/src/state.ts'
 import { replayTask } from '../src/shared/task-events.ts'
-import { canConfirm, canExtend, correctionsFor } from '../src/shared/acceptance.ts'
+import { canConfirm, canExtend, checkable, correctionsFor } from '../src/shared/acceptance.ts'
 import { reconcileTasks } from '../src/renderer/src/state.ts'
 import { makeConv, makeProfile, makeState } from './support/builders.ts'
 import { mountEngine } from './support/engine-harness.ts'
@@ -85,21 +85,28 @@ describe('T22: mesmo caso solo e com revisão', () => {
     await tick(30)
     const b = taskOf(solo.state())
     assert.equal(pend.length, 0, 'nenhuma revisão automática')
-    assert.deepEqual([b.state, b.mode, b.review, b.calls!.map((c) => c.role), b.budget!.maxCalls], ['test_passed', 'solo', undefined, ['writer'], 2])
+    // POST-004: a solo começa com uma chamada (uma rodada), mesmo com maxRounds 2 no perfil.
+    assert.deepEqual([b.state, b.mode, b.review, b.calls!.map((c) => c.role), b.budget!.maxCalls, b.config.maxRounds], ['test_passed', 'solo', undefined, ['writer'], 1, 1])
     assert.equal(b.check!.status, 'passed')
   })
 
-  test('solo com teste falhando: a falha volta à mesma implementadora; sem saldo, veta', async () => {
+  test('solo com teste falhando: veta sem gastar outra chamada; a falha volta à mesma implementadora pela ampliação da pessoa', async () => {
     checkCode = 1
     const m = mountEngine(state({ autoReview: false }))
     m.engine.runTeam('c1', 'somar')
     await tick(); pend.shift()!.done('feito')
     await tick(30)
+    // POST-004: solo = uma chamada; a correção é a rodada a mais pedida no cartão (registrada antes da chamada).
+    assert.equal(pend.length, 0)
+    const tk = taskOf(m.state())
+    assert.deepEqual([tk.state, tk.reason], ['vetoed', 'round_limit'])
+    const more = m.engine.continueTask('c1', tk.id, correctionsFor(tk))
+    await tick()
     assert.match(pend[0].req.prompt, /falhou/)
     cand = mkCand({ digest: 'd2' })
     pend.shift()!.done('tentei')
-    await tick(30)
-    assert.deepEqual([taskOf(m.state()).state, taskOf(m.state()).reason], ['vetoed', 'round_limit'])
+    await more
+    assert.deepEqual([taskOf(m.state()).state, taskOf(m.state()).reason, taskOf(m.state()).extensions], ['vetoed', 'round_limit', 1])
   })
 })
 
@@ -116,7 +123,7 @@ describe('T22: segunda opinião pedida no cartão', () => {
   test('sessão nova, só leitura, sobre a versão entregue; aceita: registrada, sem mudar a conferência; uma por versão', async () => {
     const m = await soloDelivered()
     const tk = taskOf(m.state())
-    const asked = m.engine.askOpinion('c1', tk.id)
+    const asked = m.engine.askOpinion('c1', tk.id, true)
     await tick()
     const req = pend[0].req
     assert.deepEqual([req.agent.kind, req.mode, req.sessionId], ['claude', 'dontAsk', undefined], 'Claude em dontAsk, sessão nova')
@@ -128,14 +135,14 @@ describe('T22: segunda opinião pedida no cartão', () => {
     const after = taskOf(m.state())
     assert.deepEqual([after.state, after.review?.requested, after.review?.decision, after.review?.candidate], ['test_passed', true, 'accept', 'd1'])
     assert.deepEqual(after.calls!.map((c) => c.role), ['writer', 'review'], 'a chamada pedida entra no registro')
-    assert.equal(await m.engine.askOpinion('c1', tk.id), null, 'uma decisão por versão: não abre outra')
+    assert.equal(await m.engine.askOpinion('c1', tk.id, true), null, 'uma decisão por versão: não abre outra')
     assert.equal(pend.length, 0)
   })
 
   test('pede correção → pendente com os achados; a pessoa escolhe um e pede mais uma rodada à mesma implementadora', async () => {
     const m = await soloDelivered()
     const id = taskOf(m.state()).id
-    const asked = m.engine.askOpinion('c1', id)
+    const asked = m.engine.askOpinion('c1', id, true)
     await tick()
     pend.shift()!.done(V1('revise', [{ criterionId: 'c1', artifactRef: 'diff-r1', observation: 'tratar negativos' }, { criterionId: 'c1', artifactRef: 'diff-r1', observation: 'renomear variável' }]))
     await asked
@@ -161,14 +168,14 @@ describe('T22: segunda opinião pedida no cartão', () => {
   test('a pasta mudou desde a entrega: nada é perguntado, o cartão passa a mostrar a versão atual', async () => {
     const m = await soloDelivered()
     cand = mkCand({ digest: 'd9' })
-    assert.equal(await m.engine.askOpinion('c1', taskOf(m.state()).id), 'changed')
+    assert.equal(await m.engine.askOpinion('c1', taskOf(m.state()).id, true), 'changed')
     assert.equal(pend.length, 0)
     assert.deepEqual([taskOf(m.state()).state, taskOf(m.state()).reason, taskOf(m.state()).candidate!.digest], ['pending', 'candidate_changed', 'd9'])
   })
 
   test('a pasta muda enquanto ela lê: o parecer não vale para a versão atual', async () => {
     const m = await soloDelivered()
-    const asked = m.engine.askOpinion('c1', taskOf(m.state()).id)
+    const asked = m.engine.askOpinion('c1', taskOf(m.state()).id, true)
     await tick()
     cand = mkCand({ digest: 'd3' })
     pend.shift()!.done(V1('accept'))
@@ -179,11 +186,11 @@ describe('T22: segunda opinião pedida no cartão', () => {
   test('texto livre em vez do bloco: pendente com motivo, e pode pedir de novo (não é uma decisão)', async () => {
     const m = await soloDelivered()
     const id = taskOf(m.state()).id
-    const asked = m.engine.askOpinion('c1', id)
+    const asked = m.engine.askOpinion('c1', id, true)
     await tick(); pend.shift()!.done('Parece bom.')
     await asked
     assert.deepEqual([taskOf(m.state()).state, taskOf(m.state()).reason], ['pending', 'review_missing'])
-    const again = m.engine.askOpinion('c1', id)
+    const again = m.engine.askOpinion('c1', id, true)
     await tick()
     assert.equal(pend.length, 1)
     pend.shift()!.done(V1('accept'))
@@ -191,16 +198,18 @@ describe('T22: segunda opinião pedida no cartão', () => {
     assert.equal(taskOf(m.state()).state, 'test_passed')
   })
 
-  test('papéis trocados depois da tarefa: mais uma rodada é recusada (nada é despachado)', async () => {
+  test('papéis trocados depois da tarefa: mais uma rodada para antes de despachar (pendente com o motivo)', async () => {
     const m = await soloDelivered()
     const id = taskOf(m.state()).id
-    const asked = m.engine.askOpinion('c1', id)
+    const asked = m.engine.askOpinion('c1', id, true)
     await tick(); pend.shift()!.done(V1('revise', [{ criterionId: 'c1', artifactRef: 'diff-r1', observation: 'x' }]))
     await asked
     m.update((s) => ({ ...s, conversations: s.conversations.map((c) => ({ ...c, coordinator: 1 as const })) }))
-    assert.equal(await m.engine.continueTask('c1', id, correctionsFor(taskOf(m.state()))), null)
+    // Revalidação de POST-002: o vínculo gravado na tarefa é reconferido logo antes do despacho; nada é enviado.
+    await m.engine.continueTask('c1', id, correctionsFor(taskOf(m.state())))
     assert.equal(pend.length, 0)
     assert.equal(callsTo('run').length, 2)
+    assert.deepEqual([taskOf(m.state()).state, taskOf(m.state()).reason, taskOf(m.state()).note], ['pending', 'binding_changed', 'os papéis foram trocados'])
   })
 })
 
@@ -242,7 +251,8 @@ describe('T23: a tela recarrega no meio da tarefa', () => {
     const tk = taskOf(b.state())
     assert.deepEqual([tk.state, tk.reason, tk.revision, tk.delivered, tk.change, tk.candidate?.digest], ['pending', 'controller_lost', 1, true, 'yes', 'd1'])
     assert.deepEqual(tk.calls!.map((c) => [c.n, c.role, c.round, c.status, c.promptHash]), [[1, 'writer', 1, 'ok', 'h']])
-    assert.ok(canConfirm(tk), 'a conferência manual continua disponível')
+    // POST-001: com teste configurado e sem resultado nesta versão, a pessoa roda o teste antes de confirmar.
+    assert.deepEqual([canConfirm(tk), checkable(tk)], [false, true], 'confirmar espera o teste; rodar o teste continua disponível')
     assert.deepEqual(callsTo('agentAck'), [[req.runId]])
   })
 
@@ -261,7 +271,7 @@ describe('T23: a tela recarrega no meio da tarefa', () => {
     await tick(); end({ ok: true, text: 'feito' }); await resumed
     await tick(30)
     const id = taskOf(b.state()).id
-    const asked = b.engine.askOpinion('c1', id)
+    const asked = b.engine.askOpinion('c1', id, true)
     await tick()
     pend.shift()!.done(V1('revise', [{ criterionId: 'c1', artifactRef: 'diff-r1', observation: 'tratar negativos' }, { criterionId: 'c1', artifactRef: 'diff-r1', observation: 'renomear' }]))
     await asked

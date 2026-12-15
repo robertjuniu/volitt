@@ -77,7 +77,7 @@ Run any two CLIs side by side (Claude Code, Codex, Antigravity, Gemini CLI, or a
 <td width="50%" valign="top">
 
 ### 👥 Team mode
-Give one goal and Volitt runs the loop: **coordinate → implement → run your tests → review with evidence** (git diff + real tool output). It repeats until the reviewer approves, the tests fail for good, or the round limit is hit. The coordinator runs read-only: one writer per folder.
+Give one goal and Volitt runs the loop: **coordinate → implement → run your tests → review with evidence** (git diff + real tool output). It repeats until the reviewer asks for nothing more, the test fails for good, or the round limit is hit; then **you** confirm the change. A passing test or an approving review is evidence, not a finished task. The coordinator plans and reviews only where its read-only mode has been verified (local Windows with Claude, Codex or Gemini CLI); elsewhere the implementer gets the goal and you check the change. One writer per folder.
 
 </td>
 </tr>
@@ -155,7 +155,7 @@ Run the CLIs on this PC or on a **VPS via SSH** (key, SSH agent or password encr
 <td valign="top">
 
 ### 📁 Projects with AI-picked models
-A project stores the folder, instructions, a "done when" criterion, a test command and the team. **Suggest models with AI** reads the project and picks model and effort for each side.
+A project stores the folder, instructions, a "done when" criterion, a test command and the team. **Suggest models with AI** reads the project and picks model and effort for each side, after you see the text and choose which of the project's CLIs gets it.
 
 </td>
 <td valign="top">
@@ -174,7 +174,7 @@ Plus: paste screenshots and drop files into the chat, approve tool actions inlin
 ## 📸 Screenshots
 
 #### Team mode
-The coordinator plans and hands off a task, the implementer works, the configured test command runs, and the review ends with a summary and its evidence.
+The coordinator plans and hands off a task, the implementer works, the configured test command runs, and the review ends with a summary and its evidence. You confirm the result.
 
 <img src="docs/screenshots/team.png" alt="Team mode with handoff, test run and approval summary" width="100%">
 
@@ -278,7 +278,7 @@ npm run typecheck
 
 The composer's target switch picks who gets the message: side **A**, side **B**, or **Team**. Talking to one side still shares context: the other side learns what was said the next time you talk to it.
 
-In **Team** mode you write a goal. The coordinator plans, the implementer edits, the project's test command runs, and the coordinator reviews the result against the git diff and the real tool output. Swap roles with `/trocar`.
+In **Team** mode you write a goal. The coordinator plans, the implementer edits, the project's test command runs, and the coordinator reviews the result against the git diff and the real tool output. The task card shows who checks each criterion: the app runs the test, every other criterion is yours, and the task is done only when you confirm it. Without a test command the change is delivered for you to check; a failing test blocks acceptance. Planning and review by the coordinator need a verified read-only mode (local Windows with Claude, Codex or Gemini CLI); on SSH or with other CLIs Volitt skips them and tells you why. Swap roles with `/trocar`.
 
 </details>
 
@@ -288,7 +288,7 @@ In **Team** mode you write a goal. The coordinator plans, the implementer edits,
 
 A project holds the folder (local or remote), instructions for the agents, a "done when" criterion, a test command with a timeout, the maximum number of Team rounds, and the default team. Conversations inside a project share a memory of short summaries.
 
-Use **Suggest models with AI** to let a light model read the project (name, instructions, root files, README) and choose model and effort for each side.
+Use **Suggest models with AI** to let a light model read the project (name, instructions, root files, README) and choose model and effort for each side. You see the exact text first and pick which CLI receives it: only one of the project's own agents, on this machine. Projects on SSH don't send it.
 
 </details>
 
@@ -380,9 +380,9 @@ sequenceDiagram
 
 - **Official CLIs only.** No API keys and no scraping. Usage, models and limits come from what each CLI reports.
 - **Native sessions.** Each side keeps the CLI's own session id, so you can open the same conversation in a terminal (*Open in terminal*) and keep going.
-- **One writer per folder.** In Team mode the coordinator is read-only; for parallel edits, give each side its own worktree.
+- **One writer per folder.** In Team mode the coordinator works only in a verified read-only mode; without one it does not plan or review on its own. A second writer in the same folder is refused. For parallel edits, give each side its own worktree.
 - **Atomic, debounced persistence.** State is written to a temp file and renamed, with a synchronous save on quit.
-- **Cheap helpers.** Titles, summaries and model suggestions use the lightest available model at low effort and never create persistent sessions.
+- **Cheap helpers.** Titles and summaries use the lightest model of a CLI the conversation already uses, on this machine (with none, the last messages are kept instead). Model suggestions go only to the CLI you pick after seeing the text. Helpers never create persistent sessions.
 
 </details>
 
@@ -414,7 +414,7 @@ volitt/
 
 ## 🔒 Privacy & security
 
-- **No API keys, no telemetry.** Volitt talks only to the CLIs on your machine (or your server). Their logins stay where they are.
+- **No API keys, no telemetry.** Volitt talks only to the CLIs on your machine (or your server), and to GitHub Releases to check for updates. Their logins stay where they are. What reaches a provider is what its CLI sends: your messages and, automatically, conversation titles and summaries through a CLI that conversation already uses.
 - **Your data stays local** in `%APPDATA%\Volitt\volitt.json`. Set `VOLITT_DATA_DIR` to use a separate profile.
 - **SSH host keys are pinned**, and SSH passwords are encrypted with Windows (`safeStorage`).
 - **Imports are read-only.** Nothing in Claude Code, Codex or Antigravity data is modified.
@@ -425,7 +425,7 @@ volitt/
 <details>
 <summary><b>Does it use my subscription or an API key?</b></summary>
 <br>
-Your subscription. Volitt runs the same CLI you run in the terminal, logged in with your account. It never asks for or stores API keys.
+Whatever the CLI itself is logged in with. Volitt runs the same CLI you run in the terminal, with that CLI's own login (a subscription or another method the CLI supports). Volitt never asks for or stores API keys. Whether this use is covered by your plan is set by each provider's terms, not by Volitt.
 </details>
 
 <details>
@@ -479,7 +479,7 @@ Claude, Codex, Gemini and Antigravity are trademarks of their respective owners.
 
 ## ✍️ Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Team roles and the privacy statement are in the [code signing policy](CODE_SIGNING_POLICY.md).
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Team roles and the privacy statement are in the [code signing policy](CODE_SIGNING_POLICY.md). Until the first signed release is published, builds are unsigned (see [Download](#download)).
 
 ## 📄 License
 

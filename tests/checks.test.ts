@@ -39,11 +39,13 @@ describe('splitCommand', () => {
 })
 
 describe('commandIdentity', () => {
-  test('npm test: corpo do script e os arquivos que ele cita; glob não conta', (t) => {
+  test('npm test: pre, corpo e pós do script, os arquivos que ele cita e o .npmrc; glob não conta', (t) => {
     const dir = fixture(t, { 'package.json': pkg('node --import ./tests/support/register.mts --test "tests/**/*.test.ts"'), 'tests/support/register.mts': 'x' })
     const id = commandIdentity('npm test', dir)
     assert.deepEqual(id.unknown, [])
-    assert.deepEqual(id.items.map((i) => [i.kind, i.file]), [['script', 'package.json'], ['file', 'tests/support/register.mts']])
+    // POST-017: o ciclo do npm (pretest, test, posttest) e a configuração do projeto entram na identidade.
+    assert.deepEqual(id.items.map((i) => [i.kind, i.file, i.kind === 'script' ? i.name : '']),
+      [['script', 'package.json', 'pretest'], ['script', 'package.json', 'test'], ['file', 'tests/support/register.mts', ''], ['script', 'package.json', 'posttest'], ['file', '.npmrc', '']])
   })
 
   test('make usa o Makefile; ferramenta global (pytest, cargo test) não tem script do projeto', (t) => {
@@ -228,5 +230,6 @@ test('checks.json guarda comando, tempo, pasta e identidade', (t) => {
   authorize(new CheckAuthStore(file, 'win32'), dir, 'npm test')
   const [a] = JSON.parse(readFileSync(file, 'utf8'))
   assert.deepEqual(Object.keys(a).sort(), ['command', 'createdAt', 'id', 'identity', 'profileId', 'root', 'timeoutSec'])
-  assert.equal(a.identity.items[0].body, 'node -e "process.exit(0)"')
+  assert.equal(a.identity.v, 2)
+  assert.equal(a.identity.items.find((i: { name?: string }) => i.name === 'test').body, 'node -e "process.exit(0)"')
 })

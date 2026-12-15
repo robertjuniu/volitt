@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, ChevronRight, CircleDot, Download, Loader2, MessagesSquare, Play, RotateCcw, Settings2, UserCheck, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, CheckCircle2, ChevronRight, CircleDot, Download, Link2, Loader2, MessagesSquare, Play, RotateCcw, Settings2, UserCheck, XCircle } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { t } from '../../shared/i18n'
 import type { TeamTask } from '../../shared/acceptance'
@@ -18,15 +18,25 @@ export interface TaskActions {
   busy: boolean
   /** changed: a pasta mudou depois da entrega (a tarefa ficou pendente com a versão atual); null: nada mudou. */
   onConfirm: (taskId: string, revision: number) => Promise<'confirmed' | 'changed' | null>
-  onRunCheck: (taskId: string) => void
+  onRunCheck: (taskId: string, extend?: boolean) => void
   onConfigure: () => void
   /** Acesso da coordenadora pela matriz: a segunda opinião só existe com modo só leitura conferido (E5 · T22). */
   reviewer?: ReviewAccess
   /** Tarefas com uma segunda opinião em andamento. */
   opinions?: Record<string, true>
-  onOpinion?: (taskId: string) => Promise<'done' | 'changed' | 'failed' | null>
+  onOpinion?: (taskId: string, extend?: boolean) => Promise<'done' | 'changed' | 'failed' | 'refused' | 'budget' | null>
   /** Mais uma rodada com os achados escolhidos pela pessoa (E5 · T21). */
   onExtend?: (taskId: string, chosen: string[]) => void
+  /**
+   * Revalidação de POST-001: o teste de cada tarefa é o que ela exige. hasCheck = há autorização desse comando;
+   * adopt = o comando que o projeto usa agora, quando é outro (a troca é decisão registrada, onAdopt).
+   */
+  checkFor?: (task: TeamTask) => { hasCheck: boolean; adopt?: string }
+  onAdopt?: (taskId: string) => boolean
+  /** Revalidação de POST-002: vincular uma tarefa anterior ao vínculo antes de pedir a correção. */
+  onReconcile?: (taskId: string) => boolean
+  /** Tarefas cuja pasta está sendo reconferida ao abrir a conversa (uma ação pedida agora termina depois). */
+  rechecking?: Record<string, true>
 }
 
 const TONE_ICON: Record<Tone, React.ReactNode> = {
@@ -45,7 +55,9 @@ export function TaskCard({ task, actions }: { task?: TeamTask; actions?: TaskAct
   if (!task) {
     return <div className="task-card tone-info"><h4><CircleDot size={16} />{t('Tarefa em equipe')}</h4><p className="lead">{t('Sem registro desta tarefa. O histórico acima continua como estava.')}</p></div>
   }
-  const v = taskView(task, { hasCheck: !!actions?.hasCheck, canAutoCheck: !!actions?.canAutoCheck, reviewer: actions?.reviewer })
+  const cf = actions?.checkFor?.(task)
+  const v = taskView(task, { hasCheck: cf ? cf.hasCheck : !!actions?.hasCheck, canAutoCheck: !!actions?.canAutoCheck, reviewer: actions?.reviewer, adopt: cf?.adopt })
+  const rechecking = !!actions?.rechecking?.[task.id]
   const running = !!actions?.running[task.id]
   const opining = !!actions?.opinions?.[task.id]
   const busy = !!actions?.busy || running || checking || opining
@@ -54,14 +66,25 @@ export function TaskCard({ task, actions }: { task?: TeamTask; actions?: TaskAct
   const settle = (text: string) => { setSaid(text); requestAnimationFrame(() => head.current?.focus()) }
   const opinion = async () => {
     if (!actions?.onOpinion || busy) return
-    const r = await actions.onOpinion(task.id)
+    const r = await actions.onOpinion(task.id, v.opinionExtends)
     settle(r === 'done' ? t('Segunda opinião registrada nesta tarefa.') : r === 'changed' ? t('A pasta mudou depois da entrega. O cartão mostra a versão atual; peça de novo para opinar sobre ela.')
-      : r === 'failed' ? t('A segunda opinião não chegou. Veja o erro na conversa.') : '')
+      : r === 'failed' ? t('A segunda opinião não chegou. Veja o erro na conversa.')
+        : r === 'refused' ? t('A segunda opinião não foi pedida: a leitura exclusiva da coordenadora não foi comprovada nesta combinação. Confira você a alteração.')
+          : r === 'budget' ? t('A segunda opinião não foi pedida: o saldo desta tarefa acabou.') : '')
   }
   const extend = () => {
     if (!actions?.onExtend || busy || !chosen.length) return
     actions.onExtend(task.id, chosen)
     settle(t('Correção pedida à implementadora: {n} achado(s).', { n: chosen.length }))
+  }
+  const adopt = () => {
+    if (!actions?.onAdopt || busy || !v.adopt) return
+    const cmd = v.adopt
+    settle(actions.onAdopt(task.id) ? t('O teste exigido por esta tarefa agora é {cmd}. Rode o teste para conferir esta versão.', { cmd }) : t('Não deu para trocar o teste exigido desta tarefa.'))
+  }
+  const reconcile = () => {
+    if (!actions?.onReconcile || busy) return
+    settle(actions.onReconcile(task.id) ? t('Tarefa vinculada a {writer} em {cwd}. Agora dá para pedir a correção.', { writer: task.writer, cwd: task.cwd }) : t('Não deu para vincular esta tarefa. O motivo está na conversa.'))
   }
   const confirm = async () => {
     if (!actions || checking) return
@@ -108,16 +131,26 @@ export function TaskCard({ task, actions }: { task?: TeamTask; actions?: TaskAct
         </fieldset>
       )}
       {v.next && <p className="next" id={`${ids}-next`}>{v.next}</p>}
-      {actions && (v.canConfirm || v.check || v.opinion || (actions.onExtend && v.findings.length > 0)) && (
+      {(checking || rechecking) && <p className="next wait" role="status"><Loader2 size={13} className="spin" />{checking ? t('Conferindo a pasta antes de registrar…') : t('Conferindo se a pasta ainda é a versão entregue… uma ação pedida agora termina depois da leitura.')}</p>}
+      {actions && (v.canConfirm || v.check || v.opinion || v.adopt || (actions.onExtend && v.findings.length > 0)) && (
         <div className="acts" role="group" aria-label={t('Ações da tarefa')} aria-describedby={v.next ? `${ids}-next` : undefined}>
-          {actions.onExtend && v.findings.length > 0 && <button className="btn" disabled={busy || !chosen.length} onClick={extend}
+          {v.reconcile && actions.onReconcile && <button className="btn" disabled={busy} onClick={reconcile}
+            title={t('Esta tarefa foi gravada por uma versão anterior. Vincular registra que {writer}, em {cwd}, é a implementadora desta tarefa; só vale se for a mesma do registro.', { writer: task.writer, cwd: task.cwd })}>
+            <Link2 size={14} />{t('Vincular esta tarefa')}</button>}
+          {actions.onExtend && v.findings.length > 0 && <button className="btn" disabled={busy || !chosen.length || v.reconcile} onClick={extend}
             title={t('Manda os achados marcados para a mesma implementadora, numa rodada a mais. A revisão nova invalida o parecer e o teste desta.')}>
             <RotateCcw size={14} />{t('Pedir correção ({n})', { n: chosen.length })}</button>}
-          {v.check === 'run' && <button className="btn" disabled={busy} onClick={() => actions.onRunCheck(task.id)}>{running ? <Loader2 size={14} className="spin" /> : <Play size={14} />}{running ? t('Rodando teste…') : t('Rodar teste')}</button>}
+          {v.check === 'run' && <button className="btn" disabled={busy} onClick={() => actions.onRunCheck(task.id, v.checkExtends)}
+            title={v.checkExtends ? t('O tempo total desta tarefa acabou. Rodar o teste registra uma ampliação: o tempo total de novo, a partir de agora.') : undefined}>
+            {running ? <Loader2 size={14} className="spin" /> : <Play size={14} />}{running ? t('Rodando teste…') : v.checkExtends ? t('Rodar teste (+tempo)') : t('Rodar teste')}</button>}
           {v.check === 'configure' && <button className="btn" disabled={busy} onClick={actions.onConfigure}><Settings2 size={14} />{t('Configurar teste')}</button>}
+          {v.adopt && actions.onAdopt && <button className="btn" disabled={busy} onClick={adopt}
+            title={t('Grava nesta tarefa que o teste exigido passa a ser {cmd}. Não roda nada e não confirma nada: o teste novo ainda precisa passar.', { cmd: v.adopt })}>
+            <ArrowLeftRight size={14} />{t('Exigir {cmd} nesta tarefa', { cmd: v.adopt })}</button>}
           {v.opinion && actions.onOpinion && <button className="btn" disabled={busy} onClick={opinion}
-            title={t('Pede a {name} um parecer sobre esta versão, numa sessão nova e só leitura. É uma opinião: não aceita nada sozinha.', { name: task.reviewer })}>
-            {opining ? <Loader2 size={14} className="spin" /> : <MessagesSquare size={14} />}{opining ? t('Pedindo segunda opinião…') : t('Pedir segunda opinião')}</button>}
+            title={[t('Pede a {name} um parecer sobre esta versão, numa sessão nova e só leitura. É uma opinião: não aceita nada sozinha.', { name: task.reviewer }),
+              v.opinionExtends && t('O saldo desta tarefa acabou: pedir registra uma ampliação de uma chamada e o tempo total de novo.')].filter(Boolean).join(' ')}>
+            {opining ? <Loader2 size={14} className="spin" /> : <MessagesSquare size={14} />}{opining ? t('Pedindo segunda opinião…') : v.opinionExtends ? t('Pedir segunda opinião (+1 chamada)') : t('Pedir segunda opinião')}</button>}
           {v.canConfirm && <button className="btn primary" disabled={busy} onClick={confirm} title={t('Registra que você conferiu a alteração. Não marca o teste como passado.')}><UserCheck size={14} />{t('Confirmar manualmente')}</button>}
         </div>
       )}

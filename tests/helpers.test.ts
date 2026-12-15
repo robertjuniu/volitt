@@ -22,7 +22,8 @@ describe('auxiliar do mesmo provedor', () => {
     assert.deepEqual(pickHelpers(['agy'], paths).map((h) => h.path), ['C:/bin/agy.exe'])
   })
 
-  test('sem lista (pedido feito pela pessoa, como a sugestão de modelos): todas, como antes', () => {
+  // POST-012: a escolha pura aceita sem lista, mas askCheap sempre passa uma (a sugestão passa só o destino escolhido).
+  test('sem lista: todas (só na escolha pura; nenhum pedido usa mais isso)', () => {
     assert.deepEqual(pickHelpers(undefined, paths).map((h) => h.cmd), ['claude', 'codex', 'agy', 'gemini'])
   })
 })

@@ -16,11 +16,11 @@ import {
 } from '../../../src/shared/acceptance'
 import type { CallStatus } from '../../../src/shared/manifest'
 import { reviewAccess } from '../../../src/shared/review-access'
-import { checkEvidence, reviewPrompt } from '../../../src/shared/review-package'
+import { checkEvidence, reviewPrompt, WRITER_POLICY } from '../../../src/shared/review-package'
 import type { AgentDef, AgentEvent, Connection } from '../../../src/shared/types'
 import type { CandidateRef, EndReason, PilotCall, PilotCheck, PilotRole, TrajectoryManifest } from './manifest'
 import { MAX_CALLS, type Slot } from './schedule'
-import { ORACLE_MARK, type LoadedTask } from './spec'
+import { ORACLE_MARK, type LoadedTask, type TaskSpec } from './spec'
 import { changes, copyTree, diffText, digestOf, fileMap, sha256 } from './tree'
 
 const LOCAL: Connection = { id: 'local', name: 'local', kind: 'local' }
@@ -55,6 +55,15 @@ export interface TrajectoryInput {
 }
 
 type CallOut = { ceiling: boolean; status: CallStatus; cause: string | null; text: string; session?: string }
+
+/**
+ * Pedido da escritora no ensaio. POST-021: leva a mesma política do app (WRITER_POLICY): execução direta em pedido
+ * claro, pergunta sem alterar arquivos quando o pedido admite mais de uma leitura.
+ */
+export function writerTaskPrompt(spec: Pick<TaskSpec, 'objective' | 'criteria' | 'check'>) {
+  const crit = spec.criteria.map((c) => `- ${c.id}: ${c.text}`).join('\n')
+  return `Tarefa: ${spec.objective}\n\nCritérios:\n${crit}\n\nTrabalhe na pasta atual. Depois da entrega, o app roda o teste do projeto (${spec.check.command}).\n\n${WRITER_POLICY}`
+}
 
 export async function runTrajectory(i: TrajectoryInput): Promise<TrajectoryManifest> {
   const { task, slot } = i
@@ -218,8 +227,7 @@ export async function runTrajectory(i: TrajectoryInput): Promise<TrajectoryManif
 
   try {
     const objective = spec.objective
-    const crit = spec.criteria.map((c) => `- ${c.id}: ${c.text}`).join('\n')
-    const w = await call('writer', `Tarefa: ${objective}\n\nCritérios:\n${crit}\n\nTrabalhe na pasta atual. Depois da entrega, o app roda o teste do projeto (${spec.check.command}).`)
+    const w = await call('writer', writerTaskPrompt(spec))
     if (w.status !== 'ok') return await failed(w)
     let files = now()
     if (!files.length) return await noChange(1, 1)

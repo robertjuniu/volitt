@@ -198,21 +198,30 @@ export async function captureCandidate(base: Snapshot, limits: CandidateLimits =
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 
   const overlap = files.some((f) => f.overlap)
-  const complete = s.complete
+  // POST-006: a foto de antes incompleta deixa o candidato incompleto. O que ficou fora dela (inclusive um arquivo
+  // apagado depois) não dá para comparar, então "nada na lista" não quer dizer "nada mudou". Marca à parte da lista atual.
+  const baseGap = base.complete === true ? undefined : (base.detail || 'foto incompleta')
+  const complete = s.complete && baseGap === undefined
   const attribution: Attribution = !complete ? 'none' : concurrent ? 'concurrent' : overlap ? 'overlap' : 'ok'
   // Só o digest (conferir o vínculo do teste): o texto do diff não é montado.
-  const diff = o.diff === false ? { text: '', truncated: false } : await candidateDiff(git, root, base.base, files, limits)
+  const diff = o.diff === false ? { text: '', truncated: false, omitted: [] as string[] } : await candidateDiff(git, root, base.base, files, limits)
+  const diffOmitted = diff.truncated || diff.omitted.length ? { files: diff.omitted, cut: diff.truncated } : undefined
   return {
     v: 1, ok: true, complete, detail: s.detail, attribution, files, preexisting, head: headId, headMoved, commits,
     indexChanged: !!base.index && sha256(idx.out) !== base.index, digest: candidateDigest(files), at: Date.now(),
-    stat: statLines(files), diff: diff.text, diffTruncated: diff.truncated
+    stat: statLines(files), diff: diff.text, diffTruncated: diff.truncated,
+    ...(baseGap !== undefined ? { baseGap } : {}), ...(diffOmitted ? { diffOmitted } : {})
   }
 }
 
-/** Diff do candidato para a revisora: só os caminhos da tarefa (a preexistência intocada fica fora), arquivos novos inline. */
+/**
+ * Diff do candidato para a revisora: só os caminhos da tarefa (a preexistência intocada fica fora), arquivos novos inline.
+ * POST-006: devolve também o que não foi mostrado (omitted: conteúdo cortado ou não lido; truncated: corte do diff inteiro).
+ */
 async function candidateDiff(git: Git, root: string, base: string, files: ChangedFile[], limits: CandidateLimits) {
   let out = ''
   let truncated = false
+  const omitted: string[] = []
   const add = (chunk: string) => {
     if (truncated) return
     if (out.length + chunk.length > limits.diffChars) { out += chunk.slice(0, Math.max(0, limits.diffChars - out.length)); truncated = true; return }
@@ -224,6 +233,7 @@ async function candidateDiff(git: Git, root: string, base: string, files: Change
   for (let i = 0; i < tracked.length && !truncated; i += 100) {
     const r = await git(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', base, '--', ...tracked.slice(i, i + 100)])
     if (r.code === 0) add(r.out.toString('utf8'))
+    else omitted.push(...tracked.slice(i, i + 100))
   }
   const fresh = files.filter((f) => f.status === 'added')
   for (let i = 0; i < fresh.length && !truncated; i += 100) {
@@ -239,10 +249,11 @@ async function candidateDiff(git: Git, root: string, base: string, files: Change
     try {
       const fd = openSync(join(root, f.path), 'r'), buf = Buffer.alloc(limits.newFileChars)
       try { body = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString('utf8') } finally { closeSync(fd) }
-    } catch { body = '(não deu para ler)' }
+    } catch { body = '(não deu para ler)'; omitted.push(f.path) }
     const cut = (f.size ?? 0) > limits.newFileChars
+    if (cut) omitted.push(f.path)
     add(`arquivo novo: ${f.path}\n${body.replace(/\r?\n$/, '').split('\n').map((l) => `+${l}`).join('\n')}${cut ? '\n(… arquivo cortado)' : ''}\n`)
   }
   if (truncated) out += `\n(… diff cortado em ${limits.diffChars} caracteres)`
-  return { text: out, truncated }
+  return { text: out, truncated, omitted: [...new Set(omitted)] }
 }

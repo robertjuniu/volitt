@@ -52,6 +52,7 @@ export type CheckReason =
   | 'error'            // o processo não chegou a rodar ou a resposta se perdeu
   | 'no_change'        // nada mudou na pasta: uma explicação não roda o teste
   | 'candidate_changed' // a pasta não era (ou deixou de ser) o candidato entregue, antes ou durante o teste
+  | 'deadline'         // POST-004: o tempo total da tarefa acabou durante o teste (cortado no prazo, sem resultado)
 
 /**
  * Rascunho do diálogo de projeto (E7 · T30): abre com os padrões o que falta e guarda todo o resto do perfil como está,
@@ -86,8 +87,22 @@ export interface CheckRecord {
   later?: boolean
   /** Digest do candidato em que o teste rodou, igual antes e depois da execução (E2). */
   candidate?: string
+  /**
+   * POST-004: o resultado voltou depois do prazo da tarefa. Fica no recibo como o processo devolveu (código, saída),
+   * mas não cumpre o teste exigido nem libera a confirmação.
+   */
+  expired?: boolean
+  /** POST-017: o que a identidade do verificador conferiu antes de rodar (nomes, nunca conteúdo). */
+  scope?: CheckScope
   at: number
 }
+
+/**
+ * POST-017: o alcance da conferência do verificador. checked: entradas conferidas (scripts do package.json, configuração,
+ * arquivos); unchecked: ferramentas instaladas cujo conteúdo o app não confere; changed: entradas que mudaram desde a
+ * autorização; unknown: o que impediu a conferência; outdated: autorização de uma versão anterior do app.
+ */
+export interface CheckScope { checked: string[]; unchecked: string[]; changed?: string[]; unknown?: string[]; outdated?: boolean }
 
 /** O que o processo principal devolve ao rodar o teste autorizado. */
 export interface CheckRunResult {
@@ -103,6 +118,10 @@ export interface CheckRunResult {
   timeoutSec?: number
   /** Digest do candidato conferido antes e depois da execução. */
   candidate?: string
+  /** POST-004: o processo foi cortado pelo prazo da tarefa (menor que o tempo do teste), não pelo tempo do teste. */
+  deadline?: boolean
+  /** POST-017: o que a identidade conferiu (e o que mudou ou ficou de fora). */
+  scope?: CheckScope
 }
 
 /** Teste obrigatório falho, expirado ou interrompido: impede o aceite, com ou sem parecer favorável. */
@@ -119,6 +138,8 @@ export type ReviewProblem =
   | 'wrong_types'       // campos ausentes, a mais ou com tipo errado
   | 'mixed_protocol'    // campos do legado e do v1 juntos
   | 'unknown_version'   // versão principal desconhecida
+  | 'no_version'        // POST-010: formato novo sem "v" (versão indeterminada)
+  | 'contradictory'     // POST-010: aceite junto com achado que pede correção
   | 'unknown_decision'  // decisão fora do vocabulário (inclusive por prefixo)
   | 'unknown_criterion' // critério que não é desta tarefa
   | 'foreign_evidence'  // evidência de outra tarefa ou revisão
@@ -152,6 +173,8 @@ export interface ReviewRecord extends ParsedReview {
 /** Vocabulário legado documentado (prompt antigo): mapeado só por igualdade exata, nunca por prefixo. */
 const LEGACY: Record<string, Decision> = { aprovado: 'accept', approved: 'accept', corrigir: 'revise' }
 const V1_KEYS = new Set(['v', 'decision', 'criteria', 'findings', 'reason'])
+/** POST-010: campos do formato legado documentado; qualquer outro deixa o parecer pendente. */
+const LEGACY_KEYS = new Set(['decisao', 'correcoes', 'evidencias'])
 const FINDING_KEYS = ['criterionId', 'artifactRef', 'observation']
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
@@ -177,6 +200,7 @@ export function parseReview(text: string, ctx: { criteria: string[]; artifacts: 
   if (v1 && legacy) return bad('mixed_protocol')
 
   if (legacy) {
+    if (Object.keys(j).some((k) => !LEGACY_KEYS.has(k))) return bad('wrong_types', { protocol: 'legacy' })
     if (!isStr(j.decisao)) return bad('wrong_types', { protocol: 'legacy' })
     const written = j.decisao
     if ((j.correcoes !== undefined && !strList(j.correcoes)) || (j.evidencias !== undefined && !strList(j.evidencias))) return bad('wrong_types', { protocol: 'legacy', written })
@@ -185,12 +209,16 @@ export function parseReview(text: string, ctx: { criteria: string[]; artifacts: 
     const findings = ((j.correcoes as string[] | undefined) ?? []).map((s) => s.trim()).filter(Boolean)
     const evidence = (j.evidencias as string[] | undefined) ?? []
     if (decision === 'revise' && !findings.length) return bad('no_findings', { protocol: 'legacy', written, decision })
+    // POST-010: "aprovado" com correções é ambíguo; a objeção fica à vista, sem aceite nem nova rodada.
+    if (decision === 'accept' && findings.length) return bad('contradictory', { protocol: 'legacy', written, findings })
     return { status: 'valid', protocol: 'legacy', decision, written, findings, evidence, criteria: [] }
   }
 
   if (!v1) return bad('wrong_types')
   if (Object.keys(j).some((k) => !V1_KEYS.has(k))) return bad('wrong_types', { protocol: 'v1' })
-  if ('v' in j && j.v !== 1) return bad('unknown_version', { protocol: 'v1' })
+  // POST-010: o formato novo exige a versão; sem ela, a leitura não é presumida.
+  if (!('v' in j)) return bad('no_version', { protocol: 'v1' })
+  if (j.v !== 1) return bad('unknown_version', { protocol: 'v1' })
   if (!isStr(j.decision)) return bad('wrong_types', { protocol: 'v1' })
   const written = j.decision
   if (written !== 'accept' && written !== 'revise' && written !== 'blocked') return bad('unknown_decision', { protocol: 'v1', written })
@@ -207,9 +235,12 @@ export function parseReview(text: string, ctx: { criteria: string[]; artifacts: 
   if (!findings.every((f) => refs.has(f.artifactRef))) return bad('foreign_evidence', { protocol: 'v1', written })
   if (decision === 'revise' && !findings.length) return bad('no_findings', { protocol: 'v1', written, decision })
   if (decision === 'blocked' && !j.reason) return bad('no_reason', { protocol: 'v1', written, decision })
+  const lines = findings.map((f) => `${f.criterionId} · ${f.artifactRef}: ${f.observation}`)
+  // POST-010: aceite com achado é contraditório. Pendente, com os achados guardados para a pessoa decidir.
+  if (decision === 'accept' && findings.length) return bad('contradictory', { protocol: 'v1', written, findings: lines })
   return {
     status: 'valid', protocol: 'v1', decision, written, criteria: crit as string[], reason: j.reason as string | undefined,
-    findings: findings.map((f) => `${f.criterionId} · ${f.artifactRef}: ${f.observation}`),
+    findings: lines,
     evidence: [...new Set(findings.map((f) => f.artifactRef))]
   }
 }
@@ -252,9 +283,14 @@ export type TaskReason =
   | 'budget_calls'   // o teto de chamadas da tarefa (1 + 2 × rodadas) foi atingido: nenhuma chamada nova
   | 'budget_time'    // o tempo total da tarefa acabou (sem contar a espera por permissão)
   | 'remote_unknown' // SSH: o resultado remoto da escritora se perdeu; o app não reenvia sozinho
+  | 'bridge_failed'  // POST-007: a ponte com o processo do app falhou no meio da etapa; nada é reenviado
   // Revisão opcional e posse no processo principal (E5).
   | 'review_revise'   // a segunda opinião pedida pela pessoa pediu correção (achados no cartão)
   | 'controller_lost' // a tela recarregou no meio da tarefa: nada foi reenviado; a pessoa confere a última revisão
+  // Vínculo da tentativa (POST-002).
+  | 'binding_changed' // papéis, agente, conexão ou pasta mudaram desde o início: parou antes de enviar ao destino novo
+  // Critério da tarefa (POST-001).
+  | 'criterion_changed' // a pessoa trocou o teste exigido por esta tarefa: o teste novo ainda precisa passar
 
 export interface TaskRound {
   revision: number
@@ -319,6 +355,11 @@ export interface TeamTask {
    * por permissão registrada nas chamadas é somada a ele (taskDeadline).
    */
   budget?: { maxCalls: number; totalMs: number; deadlineAt: number }
+  /**
+   * Ampliações explícitas pedidas pela pessoa no cartão (POST-004): segunda opinião além do teto ou teste depois do
+   * prazo. Cada uma fica gravada, com a revisão, o teto novo e o prazo novo, antes da etapa que ela libera.
+   */
+  grants?: Grant[]
   /** Uma entrada por chamada de modelo da tarefa, inclusive as que falharam (E4 · T17). */
   calls?: CallRecord[]
   /** Chamadas auxiliares (título, resumo) feitas durante a tarefa: na Equipe, zero. */
@@ -334,6 +375,13 @@ export interface TeamTask {
   extensions?: number
   /** Último evento aplicado (E5 · T20): a tarefa é a projeção dos eventos até aqui. Tarefa antiga: ausente (0). */
   seq?: number
+  /**
+   * Vínculo da tarefa (POST-002): papéis, IDs dos agentes, conexão e pasta de cada lado no início. Toda continuação
+   * reconfere este vínculo logo antes de despachar. Tarefa anterior: ausente (a pessoa reconcilia antes de corrigir).
+   */
+  bind?: TaskBinding
+  /** Trocas do teste exigido decididas pela pessoa no cartão (POST-001), na ordem. */
+  criterionChanges?: CriterionChange[]
   /** Dono da execução (E5 · T23): main = o processo principal guarda a tarefa e recusa um segundo despacho. */
   owner?: 'main'
 }
@@ -346,12 +394,41 @@ export const artifactRefs = (revision: number, has: { check?: boolean; diff?: bo
   [`impl-r${revision}`, has.report && `report-r${revision}`, has.tools && `tools-r${revision}`, has.check && `check-r${revision}`, has.diff && `diff-r${revision}`].filter(Boolean) as string[]
 
 /** Pendências em que a pessoa pode decidir sozinha (não há veto do executor e a revisão terminou). */
-const HUMAN_CAN_DECIDE = (r?: TaskReason) => !!r && r !== 'agent_failed' && r !== 'check_error' && r !== 'remote_unknown'
+const HUMAN_CAN_DECIDE = (r?: TaskReason) => !!r && r !== 'agent_failed' && r !== 'check_error' && r !== 'remote_unknown' && r !== 'bridge_failed'
 
-/** "Confirmar manualmente" só existe sem veto, com a revisão entregue, e uma única vez. */
-export function canConfirm(t: Pick<TeamTask, 'state' | 'reason' | 'delivered' | 'check' | 'confirmation'>) {
+/**
+ * A tarefa espera uma decisão da pessoa sobre a revisão entregue: sem veto, sem confirmação e numa parada em que cabe
+ * decidir. Libera rodar o teste depois da entrega e pedir segunda opinião; confirmar exige também o teste (canConfirm).
+ */
+export function awaitsDecision(t: Pick<TeamTask, 'state' | 'reason' | 'delivered' | 'check' | 'confirmation'>) {
   if (t.confirmation || !t.delivered || vetoes(t.check)) return false
   return t.state === 'test_passed' || t.state === 'delivered' || (t.state === 'pending' && HUMAN_CAN_DECIDE(t.reason))
+}
+
+/**
+ * Teste obrigatório cumprido (POST-001): com comando congelado no início, só vale um teste que passou nesta revisão e,
+ * com candidato, no mesmo digest para o qual a tarefa aponta agora (pasta ilegível não tem versão para comparar).
+ * Sem comando, nada a cumprir. Onde o app não roda testes (SSH ou fora do Windows: unsupported), o teste fica manual
+ * e a decisão continua da pessoa, com a pendência à vista.
+ */
+export function checkSatisfied(t: Pick<TeamTask, 'config' | 'check' | 'revision' | 'candidate'>): boolean {
+  if (!t.config?.command) return true
+  const c = t.check
+  if (c?.status === 'not_run' && c.reason === 'unsupported') return true
+  // POST-004: resultado que voltou depois do prazo fica no recibo e não cumpre o teste.
+  if (!c || c.status !== 'passed' || c.revision !== t.revision || c.expired) return false
+  // Revalidação de POST-001: só o comando exigido pela tarefa cumpre o requisito. O sucesso de outro comando, mesmo
+  // no digest atual, não vale; trocar o comando exigido é decisão registrada na tarefa (withCriterion).
+  if (c.command !== t.config.command) return false
+  return !t.candidate || (t.candidate.ok && c.candidate === t.candidate.digest)
+}
+
+/**
+ * "Confirmar manualmente" só existe sem veto, com a revisão entregue, uma única vez e, com teste configurado, depois
+ * de o teste passar na versão atual. A mesma regra vale para o botão do cartão e para o evento (replay).
+ */
+export function canConfirm(t: Pick<TeamTask, 'state' | 'reason' | 'delivered' | 'check' | 'confirmation' | 'config' | 'revision' | 'candidate'>) {
+  return awaitsDecision(t) && checkSatisfied(t)
 }
 
 /**
@@ -370,7 +447,7 @@ export function confirmTask(t: TeamTask, shownRevision: number, now: number, can
  */
 export function withCandidateChanged(t: TeamTask, now: CandidateSummary, at: number): TeamTask {
   if (t.state === 'confirmed') return t.stale ? t : { ...t, stale: { at } }
-  if (!canConfirm(t) && !(t.state === 'pending' && t.reason === 'check_error')) return t
+  if (!awaitsDecision(t) && !(t.state === 'pending' && t.reason === 'check_error')) return t
   return { ...t, state: 'pending', reason: 'candidate_changed', candidate: now, updatedAt: at }
 }
 
@@ -550,8 +627,12 @@ export function evaluateWithoutReview(i: {
  * Sem revisora autônoma (noReviewer), reavalia só com os fatos do host.
  */
 export function withLaterCheck(t: TeamTask, check: CheckRecord): TeamTask {
+  const rounds = t.rounds.map((r) => (r.revision === t.revision ? { ...r, check } : r))
+  // POST-004: depois do prazo (cortado pelo main, não começou ou voltou tarde), o resultado fica registrado e a tarefa
+  // para por tempo. Rodar de novo só com a ampliação explícita da pessoa.
+  if (check.expired || check.reason === 'deadline') return { ...t, check, state: 'pending', reason: 'budget_time', note: undefined, updatedAt: check.at, rounds }
   const ev = settle(t, check, t.review)
-  return { ...t, check, state: ev.state, reason: ev.reason, updatedAt: check.at, rounds: t.rounds.map((r) => (r.revision === t.revision ? { ...r, check } : r)) }
+  return { ...t, check, state: ev.state, reason: ev.reason, updatedAt: check.at, rounds }
 }
 
 /** Arquivos de teste entre os alterados pela tarefa (pelo candidato; sem ele, pela lista do git). */
@@ -579,7 +660,102 @@ function settle(t: TeamTask, check: CheckRecord, review?: ReviewRecord): Evaluat
 }
 
 /** O teste pode rodar depois da entrega enquanto ainda cabe uma decisão sobre a tarefa (nunca sobre um veto). */
-export const checkable = (x: TeamTask) => canConfirm(x) || (x.state === 'pending' && x.reason === 'check_error' && x.delivered && !x.confirmation)
+export const checkable = (x: TeamTask) => awaitsDecision(x) || (x.state === 'pending' && x.reason === 'check_error' && x.delivered && !x.confirmation)
+
+// ---------- Reserva de orçamento (POST-004) ----------
+
+/** Uma ampliação explícita: para quê, em que revisão, o teto de chamadas e o prazo que ela deixou. */
+export interface Grant { at: number; revision: number; purpose: 'opinion' | 'check'; maxCalls: number; deadlineAt: number }
+
+// ---------- Teste exigido pela tarefa (revalidação de POST-001) ----------
+
+/** Troca do teste exigido, decidida pela pessoa: de (ausente = a tarefa não tinha teste), para e em que revisão. */
+export interface CriterionChange { at: number; revision: number; from?: string; to: string }
+
+/** Perfil como o cartão o lê para rodar o teste (comando, tempo e autorização do comando atual). */
+type ProfileCheck = { testCommand?: unknown; testTimeoutSec?: unknown; maxRounds?: unknown; teamMinutes?: unknown; checkAuthId?: string }
+
+/**
+ * Como rodar o teste que a tarefa exige. O comando é o congelado na tarefa. A autorização do perfil só vale se for
+ * desse mesmo comando (autorizar depois o comando exigido continua possível); senão, vale a que a tarefa fixou no
+ * início (o main confere comando, pasta e script de novo). other: o comando que o perfil usa agora, quando é outro.
+ * Ele só passa a valer para a tarefa por decisão registrada nela (withCriterion).
+ */
+export function taskCheckAuth(t: Pick<TeamTask, 'config'>, p?: ProfileCheck): { command?: string; authId?: string; other?: { command: string; timeoutSec: number; authId?: string } } {
+  const { config, problems } = readCheckConfig(p)
+  const now = config.command && !problems.length ? config.command : ''
+  const command = t.config?.command || undefined
+  const other = now && now !== command ? { command: now, timeoutSec: config.timeoutSec, ...(p?.checkAuthId ? { authId: p.checkAuthId } : {}) } : undefined
+  if (!command) return { ...(other ? { other } : {}) }
+  const authId = now === command && p?.checkAuthId ? p.checkAuthId : t.config.authId
+  return { command, ...(authId ? { authId } : {}), ...(other ? { other } : {}) }
+}
+
+/** A pessoa pode trocar o teste exigido agora: cabe decidir sobre a revisão entregue (nunca sobre um veto). */
+export const canChangeCriterion = (t: TeamTask) => checkable(t) && !t.confirmation
+
+/**
+ * Troca do teste exigido por decisão da pessoa no cartão. Só para um comando válido e diferente do atual. Fica
+ * registrada (de, para, revisão); o critério do comando passa a citar o novo e o resultado anterior deixa de cumprir
+ * o requisito (checkSatisfied compara o comando). Nada é confirmado aqui: o teste novo ainda precisa passar.
+ */
+export function withCriterion(t: TeamTask, next: { command: string; timeoutSec: number; authId?: string }, at: number): { task: TeamTask; applied: boolean } {
+  const { config, problems } = readCheckConfig({ testCommand: next?.command, testTimeoutSec: next?.timeoutSec, maxRounds: CHECK_LIMITS.roundsMin })
+  if (!config.command || problems.length || config.command === t.config.command || !canChangeCriterion(t)) return { task: t, applied: false }
+  const text = `o comando "${config.command}" passa`
+  const criteria = t.criteria.some((c) => c.id === 'check') ? t.criteria.map((c) => (c.id === 'check' ? { ...c, text } : c))
+    : [...t.criteria, { id: 'check', text, source: 'check' as const }]
+  const change: CriterionChange = { at, revision: t.revision, ...(t.config.command ? { from: t.config.command } : {}), to: config.command }
+  const cfg = { ...t.config, command: config.command, timeoutSec: config.timeoutSec, authId: typeof next.authId === 'string' && next.authId ? next.authId : undefined }
+  return { task: { ...t, config: cfg, criteria, criterionChanges: [...(t.criterionChanges ?? []), change], state: 'pending', reason: 'criterion_changed', note: undefined, updatedAt: at }, applied: true }
+}
+
+// ---------- Vínculo da tarefa (revalidação de POST-002) ----------
+
+/** Papéis, IDs dos agentes, conexão e pasta de cada lado (índice do painel), como estavam no início da tarefa. */
+export interface TaskBinding { coordinator: 0 | 1; agents: [string, string]; connectionId: string; cwds: [string, string] }
+
+const pair = (v: unknown) => Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'string' && x.length > 0)
+export const isBinding = (b: unknown): b is TaskBinding => !!b && typeof b === 'object' && ((b as TaskBinding).coordinator === 0 || (b as TaskBinding).coordinator === 1)
+  && pair((b as TaskBinding).agents) && pair((b as TaskBinding).cwds) && typeof (b as TaskBinding).connectionId === 'string'
+const samePath = (a: string, b: string) => a.replace(/\\/g, '/').replace(/\/+$/, '') === b.replace(/\\/g, '/').replace(/\/+$/, '')
+
+/**
+ * Reconciliação de uma tarefa gravada antes do vínculo: a pessoa confere que a implementadora e a pasta atuais são as
+ * da tarefa. Uma vez, sem vínculo gravado, na mesma conexão e com a pasta da implementadora igual à do registro; o
+ * histórico fica como está (só o vínculo entra).
+ */
+export function withBinding(t: TeamTask, bind: TaskBinding, at: number): { task: TeamTask; applied: boolean } {
+  if (t.bind || !isBinding(bind) || bind.connectionId !== t.connectionId || !samePath(bind.cwds[1 - bind.coordinator], t.cwd)) return { task: t, applied: false }
+  return { task: { ...t, bind: { coordinator: bind.coordinator, agents: [bind.agents[0], bind.agents[1]], connectionId: bind.connectionId, cwds: [bind.cwds[0], bind.cwds[1]] }, updatedAt: at }, applied: true }
+}
+
+/**
+ * Reserva de uma etapa da tarefa, a mesma regra para toda chamada de modelo (plano, escrita, revisão, nova tentativa e
+ * segunda opinião) e para o teste do projeto: com orçamento, a chamada precisa de saldo de chamadas e toda etapa, de
+ * tempo. Devolve o prazo a levar ao executor (o teste roda com o menor entre o tempo dele e o que falta). Tarefa
+ * anterior à E4, sem orçamento: sem limite.
+ */
+export function reserveStep(t: Pick<TeamTask, 'budget' | 'calls'>, kind: 'call' | 'check', now: number):
+  { ok: true; deadlineAt?: number } | { ok: false; reason: 'budget_calls' | 'budget_time' } {
+  if (!t.budget) return { ok: true }
+  if (kind === 'call' && (t.calls?.length ?? 0) >= t.budget.maxCalls) return { ok: false, reason: 'budget_calls' }
+  const deadlineAt = taskDeadline(t)!
+  return now >= deadlineAt ? { ok: false, reason: 'budget_time' } : { ok: true, deadlineAt }
+}
+
+/**
+ * Ampliação explícita (POST-004): só quando a etapa pedida (segunda opinião ou teste depois da entrega) não cabe no
+ * saldo e ainda é permitida. Uma chamada a mais, se for o que falta, e o tempo total de novo a partir de agora.
+ */
+export function withGrant(t: TeamTask, purpose: Grant['purpose'], at: number): { task: TeamTask; applied: boolean } {
+  const kind = purpose === 'opinion' ? 'call' : 'check'
+  if (!t.budget || reserveStep(t, kind, at).ok || (purpose === 'opinion' ? !canAskOpinion(t) : !checkable(t))) return { task: t, applied: false }
+  const maxCalls = kind === 'call' ? Math.max(t.budget.maxCalls, (t.calls?.length ?? 0) + 1) : t.budget.maxCalls
+  const budget = { maxCalls, totalMs: t.budget.totalMs, deadlineAt: at + t.budget.totalMs }
+  const grant: Grant = { at, revision: t.revision, purpose, maxCalls, deadlineAt: budget.deadlineAt }
+  return { task: { ...t, budget, grants: [...(t.grants ?? []), grant], updatedAt: at }, applied: true }
+}
 
 // ---------- Revisão opcional e ação sobre achado (E5 · T21/T22) ----------
 
@@ -651,7 +827,7 @@ export function withExtension(t: TeamTask, chosen: string[], at: number): { task
  * pode ser refeito.
  */
 export function canAskOpinion(t: TeamTask): boolean {
-  if (!canConfirm(t)) return false
+  if (!awaitsDecision(t)) return false
   const r = t.review
   return !r || otherVersion(t, r.candidate) || (!!r.requested && r.status === 'invalid')
 }

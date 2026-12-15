@@ -145,12 +145,15 @@ describe('Reserva de início (T15)', () => {
   })
 
   test('objetivo diferente durante a execução entra na fila da coordenadora, sem abrir outro ciclo', async () => {
-    const { engine, state } = mountEngine(team())
+    const { engine } = mountEngine(team())
     engine.runTeam('c1', 'objetivo')
     assert.equal((await engine.runTeam('c1', 'outro objetivo')).status, 'queued')
     await tick()
     assert.equal(pend.length, 1)
-    assert.equal(state().conversations[0].panes[0].messages.at(-1)!.status, 'queued')
+    // POST-003: o plano espera a decisão de leitura do main; o objetivo na fila vai junto da próxima etapa da
+    // coordenadora (o próprio plano), sem abrir outro ciclo.
+    assert.equal(callsTo('run').length, 1)
+    assert.match(pend[0].req.prompt, /Mensagens que o usuário mandou enquanto você trabalhava:\n- outro objetivo/)
   })
 })
 
@@ -305,6 +308,9 @@ describe('Teste depois da entrega', () => {
       const { engine, state } = await oneRound(team(), LEGACY('aprovado'))
       const st = state()
       Object.assign(st, { profiles: [{ ...st.profiles[0], testCommand: 'npm test', checkAuthId: 'auth9' }] })
+      // Revalidação de POST-001: a tarefa começou sem teste; o do projeto só passa a valer por decisão registrada nela.
+      assert.equal(engine.adoptCheck('c1', taskOf(st).id), true)
+      assert.deepEqual(taskOf(state()).criterionChanges?.map((x: { to: string }) => x.to), ['npm test'])
       await engine.runTaskCheck('c1', taskOf(st).id)
       assert.equal(taskOf(state()).state, want)
       assert.equal(taskOf(state()).check.later, true)
@@ -463,6 +469,7 @@ describe('E2: candidato da tarefa', () => {
     const { engine, state } = await e2Round(team(), LEGACY('aprovado'))
     const st = state()
     Object.assign(st, { profiles: [{ ...st.profiles[0], testCommand: 'npm test', checkAuthId: 'auth9' }] })
+    assert.equal(engine.adoptCheck('c1', taskOf(st).id), true, 'a tarefa começou sem teste: a troca é decisão registrada')
     cand = mkCand({ digest: 'd2' })
     await engine.runTaskCheck('c1', taskOf(st).id)
     assert.equal(callsTo('checkRun').at(-1)![0].expect, 'd2')

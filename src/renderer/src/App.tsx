@@ -9,13 +9,13 @@ import { Composer, type ComposerHandle } from './Composer'
 import { helpersFor, paneKey, sessionKey, sideText, useEngine } from './engine'
 import { Home, type StartOpts } from './Home'
 import { ProjectDialog } from './Project'
-import { readCheckConfig, roundsAllowed } from '../../shared/acceptance'
-import { reviewAccess } from '../../shared/review-access'
+import { readCheckConfig, roundsAllowed, taskCheckAuth } from '../../shared/acceptance'
+import type { ReviewAccess } from '../../shared/review-access'
 import type { TaskActions } from './TaskCard'
 import { SettingsModal, type SettingsTab } from './Settings'
 import { Sidebar } from './Sidebar'
 import {
-  api, detectKey, mapConv, mapPane, newConversation, paneCfg, uid, usageKey, useAppState,
+  api, detectKey, mapConv, mapPane, newConversation, paneCfg, restartPane, uid, usageKey, useAppState, withDetection, withSideSummary,
   type AppState, type Detections, type Pane, type PaneCfg, type Profile
 } from './state'
 import { Logo, sideColor } from './ui'
@@ -90,9 +90,8 @@ export default function App() {
       api.detect(conn, a).then((r: Detection) => {
         setDetections((d) => ({ ...d, [k]: r }))
         if (r.found) api.fetchUsage(conn, a).then((w) => { if (w) update((st) => ({ ...st, usage: { ...st.usage, [usageKey(conn.id, a.id)]: { ...st.usage[usageKey(conn.id, a.id)], windows: w, plan: 'subscription', updatedAt: Date.now() } } })) }).catch(() => {})
-        if (r.commands?.length) update((st) => ({ ...st, cliCommands: { ...st.cliCommands, [a.id]: r.commands! } }))
-        if (r.models?.length) update((st) => ({ ...st, learnedModels: { ...st.learnedModels, [a.id]: r.models! },
-          modelEfforts: r.efforts ? { ...st.modelEfforts, [a.id]: r.efforts } : st.modelEfforts }))
+        // POST-013: o catálogo fica com a conexão e a versão do diagnóstico (withDetection).
+        update((st) => withDetection(st, conn.id, a.id, r))
       })
         .catch((e) => setDetections((d) => ({ ...d, [k]: { agentId: a.id, found: false, error: String(e?.message ?? e) } })))
     }
@@ -103,6 +102,16 @@ export default function App() {
   const conv = state?.conversations.find((c) => c.id === state.activeId)
   // E2: ao abrir uma conversa, a última tarefa é conferida contra a pasta (só leitura no git).
   useEffect(() => { if (conv?.id) engine.recheckTask(conv.id) }, [conv?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Leitura efetiva da coordenadora desta conversa (POST-003): o main decide; o cartão só oferece a segunda opinião com ela.
+  const coordPane = conv?.panes[conv.coordinator]
+  const readKey = conv ? `${conv.id}|${coordPane!.agentId}|${conv.connectionId}|${coordPane!.cwd ?? conv.path}` : ''
+  const [coordRead, setCoordRead] = useState<{ key: string; access: ReviewAccess } | null>(null)
+  useEffect(() => {
+    if (!conv) return
+    let live = true
+    engine.readAccessOf(conv.id).then((access) => { if (live) setCoordRead({ key: readKey, access }) })
+    return () => { live = false }
+  }, [readKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const connection = conv ? state!.connections.find((c) => c.id === conv.connectionId) : undefined
   const profile = conv?.profileId ? state!.profiles.find((p) => p.id === conv.profileId) : undefined
   useEffect(() => {
@@ -236,13 +245,18 @@ export default function App() {
     if (!conv) return
     const side = sideText(state!, conv, idx)
     const handoff = side.all ? { from: side.name, recent: side.recent, intro } : undefined
-    update((s) => mapPane(s, conv.id, idx, (p) => ({ ...p, ...patch, sessionId: undefined, sessionKey: undefined, handoff, ctx: undefined, introduced: false })))
+    const hid = uid()
+    update((s) => restartPane(s, conv.id, idx, patch, handoff, hid).state)
     engine.appMsg(conv.id, idx, [{ k: 'text', text: note(!!handoff, side.name) }])
     // Resumo só com as CLIs que a conversa já usava, nesta máquina (E4 · T18); sem nenhuma, vão as últimas falas.
+    // POST-018: conta como chamada auxiliar da conversa, e uma resposta atrasada de uma troca anterior é descartada.
     const helpers = helpersFor(state!, conv)
-    if (handoff && helpers.length) api.makeSummary(side.all.slice(-6000), helpers).then((summary) => {
-      if (summary) update((s) => mapPane(s, conv.id, idx, (p) => (p.handoff ? { ...p, handoff: { ...p.handoff, summary } } : p)))
-    })
+    if (handoff && helpers.length) {
+      engine.countHelper(conv.id)
+      api.makeSummary(side.all.slice(-6000), helpers).then((summary) => {
+        if (summary) update((s) => withSideSummary(s, conv.id, idx, hid, summary))
+      })
+    }
   }
   const changeAgent = (idx: 0 | 1, agentId: string) => {
     const name = state!.agents.find((a) => a.id === agentId)?.name
@@ -362,12 +376,18 @@ export default function App() {
     canAutoCheck: !!profile && connection?.kind === 'local' && api.platform === 'win32',
     running: engine.laterChecks, busy: !!teamRun,
     onConfirm: (taskId, revision) => engine.confirm(conv.id, taskId, revision),
-    onRunCheck: (taskId) => { engine.runTaskCheck(conv.id, taskId) },
+    onRunCheck: (taskId, extend) => { engine.runTaskCheck(conv.id, taskId, extend) },
+    // Revalidação de POST-001: o teste de cada tarefa é o comando que ela exige (autorização desse comando); o comando
+    // que o projeto usa agora, se for outro, só entra por decisão registrada na tarefa.
+    checkFor: (task) => { const c = taskCheckAuth(task, profile); return { hasCheck: !!c.command && !!c.authId, adopt: c.other?.command } },
+    onAdopt: (taskId) => engine.adoptCheck(conv.id, taskId),
+    onReconcile: (taskId) => engine.reconcileTask(conv.id, taskId),
+    rechecking: engine.rechecking,
     onConfigure: () => { if (profile) setProjDlg({ profile }) },
     // Segunda opinião (E5 · T22): a coordenadora desta conversa, só com modo só leitura conferido pela matriz.
-    reviewer: reviewAccess({ kind: agentOf(conv.coordinator)?.kind, connection: connection?.kind, platform: api.platform }),
+    reviewer: coordRead?.key === readKey ? coordRead.access : undefined,
     opinions: engine.opinions,
-    onOpinion: (taskId) => engine.askOpinion(conv.id, taskId),
+    onOpinion: (taskId, extend) => engine.askOpinion(conv.id, taskId, extend),
     // Mais uma rodada com os achados escolhidos (E5 · T21): o ciclo aparece no banner da Equipe, como uma tarefa.
     onExtend: (taskId, chosen) => { engine.continueTask(conv.id, taskId, chosen) }
   }

@@ -1,10 +1,10 @@
 // O que o cartão da tarefa mostra, sem React: título pelo estado, fatos separados pela origem e ações possíveis.
 // Fica fora do .tsx para os testes (type stripping do Node não aceita JSX) conferirem os textos e as regras.
 import { t } from '../../shared/i18n'
-import { canAskOpinion, canConfirm, canExtend, checkable, correctionsFor, roundsAllowed, vetoes, type CheckRecord, type TaskReason, type TeamTask } from '../../shared/acceptance'
+import { awaitsDecision, canAskOpinion, canChangeCriterion, canConfirm, canExtend, checkable, reserveStep, correctionsFor, roundsAllowed, vetoes, type CheckRecord, type TaskReason, type TeamTask } from '../../shared/acceptance'
 import { statLine, type CandidateSummary } from '../../shared/candidate'
 import type { ReviewAccess } from '../../shared/review-access'
-import { checkReasonText, checkTitle, reviewAccessText } from './engine'
+import { checkReasonText, checkScopeText, checkTitle, reviewAccessText } from './engine'
 
 export type Tone = 'ok' | 'info' | 'warn' | 'bad'
 /** Quem afirma cada fato: o app (git e teste), a revisora, a implementadora (relato, não prova) ou você. */
@@ -21,12 +21,22 @@ export interface TaskView {
   check: 'run' | 'configure' | null
   /** Segunda opinião disponível agora (E5 · T22): revisão entregue, sem parecer desta versão e coordenadora só leitura. */
   opinion: boolean
+  /** POST-004: a segunda opinião ou o teste não cabem no saldo; o botão é a ampliação explícita (com o custo à vista). */
+  opinionExtends: boolean
+  checkExtends: boolean
   /** Achados que a pessoa pode mandar de volta à implementadora (ação sobre achado, E5 · T21); vazio = sem a ação. */
   findings: string[]
   /** O que dá para fazer agora, numa frase (E5 · T21). */
   next?: string
   /** Rodada atual e permitidas (as do perfil mais as pedidas pela pessoa). */
   round: { n: number; max: number }
+  /**
+   * Revalidação de POST-001: o projeto usa agora outro comando de teste; a pessoa pode trocar o teste exigido por esta
+   * tarefa (decisão registrada). null = sem a ação.
+   */
+  adopt: string | null
+  /** Revalidação de POST-002: tarefa anterior ao vínculo; antes de pedir a correção, a pessoa a vincula. */
+  reconcile: boolean
 }
 
 const REVIEW_PROBLEM: Record<string, string> = {
@@ -37,6 +47,8 @@ const REVIEW_PROBLEM: Record<string, string> = {
   wrong_types: 'o parecer tem campos com tipo errado',
   mixed_protocol: 'o parecer mistura o formato antigo e o novo',
   unknown_version: 'o parecer usa uma versão desconhecida',
+  no_version: 'o parecer não diz a versão do formato',
+  contradictory: 'a revisora aprovou e apontou um problema ao mesmo tempo; veja os achados',
   unknown_decision: 'o parecer traz uma decisão desconhecida',
   unknown_criterion: 'o parecer cita um critério que não existe nesta tarefa',
   foreign_evidence: 'o parecer cita uma evidência que não é desta rodada',
@@ -67,6 +79,9 @@ export function taskReasonText(reason?: TaskReason, note?: string): string {
     case 'budget_time': return t('o tempo total da tarefa acabou; a execução foi interrompida')
     case 'remote_unknown': return note ? t('a conexão caiu e o resultado no servidor é desconhecido: {why}', { why: note }) : t('a conexão caiu e o resultado no servidor é desconhecido')
     case 'controller_lost': return t('a tela recarregou no meio da tarefa; nada foi reenviado e esta é a última revisão conhecida')
+    case 'bridge_failed': return note ? t('a comunicação com o processo do app falhou no meio da etapa; nada foi reenviado: {why}', { why: note }) : t('a comunicação com o processo do app falhou no meio da etapa; nada foi reenviado')
+    case 'binding_changed': return note ? t('o destino da tarefa mudou depois do início ({why}); nada foi enviado ao destino novo', { why: note }) : t('o destino da tarefa mudou depois do início; nada foi enviado ao destino novo')
+    case 'criterion_changed': return t('você trocou o teste exigido por esta tarefa; o teste novo ainda precisa passar nesta versão')
   }
   return ''
 }
@@ -104,6 +119,7 @@ export function taskHeadline(x: TeamTask): { title: string; tone: Tone; lead?: s
   return { title: x.state, tone: 'info' }
 }
 
+const CALL_STEP: Record<string, string> = { plan: 'plano', writer: 'implementação', review: 'revisão' }
 const toneOfCheck = (c: CheckRecord): Tone => (c.status === 'passed' ? 'ok' : vetoes(c) ? 'bad' : 'warn')
 
 /** Resultado preso a outro candidato (E2): o parecer ou o teste foram feitos numa versão anterior da pasta. */
@@ -114,8 +130,13 @@ function candidateFact(x: TeamTask, c: CandidateSummary): Fact {
   const n = c.fileCount ?? c.files.length
   if (!c.ok) return { label: t('Alteração'), origin: 'app', tone: 'warn', value: t('não deu para ler a pasta'), detail: c.detail || undefined }
   const overlap = c.files.filter((f) => f.overlap).map((f) => f.path)
+  const cutFiles = c.diffOmitted?.files ?? []
   const notes = [
-    !c.complete && t('lista incompleta: {why}', { why: c.detail ?? '' }),
+    // POST-006: a foto de antes, a lista de agora e o que o diff não mostra, cada um com o seu aviso.
+    c.baseGap !== undefined && t('a foto da pasta antes da tarefa ficou incompleta ({why}): um arquivo que estava fora dela pode ter mudado ou sido apagado sem aparecer aqui', { why: c.baseGap }),
+    !c.complete && (c.detail || c.baseGap === undefined) && t('lista incompleta: {why}', { why: c.detail ?? '' }),
+    cutFiles.length && t('o diff desta versão não mostra o conteúdo inteiro de: {files} (confira na pasta)', { files: cutFiles.slice(0, 10).join(', ') + (cutFiles.length > 10 ? '…' : '') }),
+    c.diffOmitted?.cut && t('o diff desta versão passou do limite de tamanho e é mostrado cortado'),
     c.attribution === 'concurrent' && t('o git mudou de branch ou de commit durante a tarefa'),
     overlap.length && t('já tinham mudanças antes da tarefa: {files}', { files: overlap.slice(0, 10).join(', ') + (overlap.length > 10 ? '…' : '') }),
     c.commits && t('inclui {n} commit(s) feitos durante a tarefa', { n: c.commits }),
@@ -125,7 +146,7 @@ function candidateFact(x: TeamTask, c: CandidateSummary): Fact {
   const list = c.files.map((f) => statLine(f, t('(binário)'))).join('\n') + (n > c.files.length ? `\n${t('… e mais {n}', { n: n - c.files.length })}` : '')
   const value = x.change === 'no' ? t('nenhuma alteração de código')
     : n ? t('{n} arquivo(s) alterado(s) pela tarefa', { n }) : t('nenhum arquivo alterado, mas não dá para concluir')
-  return { label: t('Alteração'), origin: 'app', value, tone: c.attribution === 'ok' && c.complete ? undefined : 'warn',
+  return { label: t('Alteração'), origin: 'app', value, tone: c.attribution === 'ok' && c.complete && !c.diffOmitted ? undefined : 'warn',
     detail: [n ? list : '', ...notes].filter(Boolean).join('\n') || undefined }
 }
 
@@ -153,8 +174,11 @@ export function taskFacts(x: TeamTask): Fact[] {
   }
   if (x.check) {
     const old = otherVersion(x, x.check.candidate)
-    out.push({ label: t('Teste'), origin: 'app', value: old ? `${checkTitle(x.check)} ${t('(versão anterior)')}` : checkTitle(x.check),
-      tone: old && x.check.status === 'passed' ? 'warn' : toneOfCheck(x.check), detail: [x.check.detail, x.check.output].filter(Boolean).join('\n') || undefined })
+    // Revalidação: recibo de outro comando (antes de uma troca do teste exigido) ou que voltou depois do prazo.
+    const other = !!x.config.command && !!x.check.command && x.check.command !== x.config.command
+    const note = old ? t('(versão anterior)') : x.check.expired ? t('(depois do prazo; não vale para confirmar)') : other ? t('(de {cmd}, que esta tarefa não exige mais)', { cmd: x.check.command! }) : ''
+    out.push({ label: t('Teste'), origin: 'app', value: note ? `${checkTitle(x.check)} ${note}` : checkTitle(x.check),
+      tone: note && x.check.status === 'passed' ? 'warn' : toneOfCheck(x.check), detail: [checkScopeText(x.check), x.check.detail, x.check.output].filter(Boolean).join('\n') || undefined })
   }
   else if (x.delivered && x.change !== 'no') {
     out.push({ label: t('Teste'), origin: 'app', tone: 'warn', value: x.config.command ? t('sem resultado do teste nesta rodada') : t('Teste não configurado') })
@@ -164,16 +188,38 @@ export function taskFacts(x: TeamTask): Fact[] {
     const value = r.status !== 'valid' ? t('parecer inválido: {why}', { why: t(REVIEW_PROBLEM[r.problem ?? ''] ?? 'o parecer não pôde ser lido') })
       : r.decision === 'accept' ? t('aceitou') : r.decision === 'revise' ? t('pediu correção') : t('bloqueou')
     const old = otherVersion(x, r.candidate)
+    // POST-006: parecer desta versão feito sobre um diff que não mostrava tudo (o que faltou está em Alteração).
+    const partial = !old && r.status === 'valid' && !!x.candidate?.ok && !!x.candidate.diffOmitted
     out.push({ label: r.requested ? t('Segunda opinião') : t('Revisão'), origin: 'reviewer', by: r.by, value: old ? `${value} ${t('(versão anterior)')}` : value,
-      tone: r.status !== 'valid' || old ? 'warn' : r.decision === 'accept' ? undefined : 'warn',
-      detail: [...r.findings.map((f) => `• ${f}`), r.reason].filter(Boolean).join('\n') || undefined })
+      tone: r.status !== 'valid' || old || partial ? 'warn' : r.decision === 'accept' ? undefined : 'warn',
+      detail: [...r.findings.map((f) => `• ${f}`), r.reason, partial && t('feita com o diff incompleto (veja Alteração)')].filter(Boolean).join('\n') || undefined })
   }
   else if (x.noReviewer) {
     out.push({ label: t('Revisão'), origin: 'app', tone: 'warn', value: t('sem revisora automática: {why}', { why: reviewAccessText(x.noReviewer) }) })
   }
+  // POST-019: quem confere cada critério. Só o do teste tem verificador ligado pelo app; os do plano e do projeto ficam
+  // com a pessoa (o parecer que os cita não muda isso). Nesta versão, "Verificado" não é alcançado pela tarefa normal.
+  if (x.criteria.length && x.mode !== 'solo') {
+    const byApp = x.criteria.filter((c) => c.source === 'check' && !!x.config.command)
+    out.push({ label: t('Critérios'), origin: 'app', value: t('{n} de {m} conferido pelo app', { n: byApp.length, m: x.criteria.length }),
+      // O texto do critério do teste é gravado em PT ao criar a tarefa; aqui ele sai na língua da tela.
+      detail: [...x.criteria.map((c) => `${c.id} · ${c.source === 'check' && x.config.command ? t('o comando "{cmd}" passa', { cmd: x.config.command }) : c.text}: ${byApp.includes(c) ? t('o app roda o teste') : t('sua conferência')}`),
+        t('O parecer da revisora é uma opinião sobre estes critérios; nesta versão, o app não conclui sozinho: a confirmação é sua.')].join('\n') })
+  }
   if (x.writerReport?.changes.length || x.writerReport?.tests.length) {
     out.push({ label: t('Relato da implementadora'), origin: 'writer', by: x.writer, value: t('não é prova; confira na alteração'),
       detail: [...x.writerReport.changes.map((c) => `• ${c}`), ...x.writerReport.tests.map((c) => `• ${t('teste citado: {name}', { name: c })}`)].join('\n') })
+  }
+  // Trocas do teste exigido decididas pela pessoa (revalidação de POST-001): ficam à vista, com a rodada.
+  for (const c of x.criterionChanges ?? []) {
+    out.push({ label: t('Teste exigido'), origin: 'you', value: c.from ? t('trocado de {from} para {to} na rodada {n}', { from: c.from, to: c.to, n: c.revision }) : t('passou a exigir {to} na rodada {n}', { to: c.to, n: c.revision }) })
+  }
+  // POST-008: chamada despachada sem fim registrado (o app fechou, a tela recarregou ou a ponte caiu antes do fim).
+  const open = x.state === 'running' ? [] : (x.calls ?? []).filter((c) => c.status === 'started')
+  if (open.length) {
+    out.push({ label: t('Chamadas'), origin: 'app', tone: 'warn', value: t('{n} chamada iniciada sem fim registrado', { n: open.length }),
+      detail: [...open.map((c) => t('{step} da rodada {n}: iniciada, término incerto', { step: t(CALL_STEP[c.role]), n: c.round })),
+        t('O app não continua uma etapa depois de fechar ou recarregar: nada foi reenviado. Confira a pasta antes de pedir de novo.')].join('\n') })
   }
   if (x.confirmation) {
     out.push({ label: t('Conferência'), origin: 'you', tone: x.stale ? 'warn' : 'ok',
@@ -187,35 +233,50 @@ export function taskFacts(x: TeamTask): Fact[] {
  * `canAutoCheck`: este computador roda o teste sozinho (Windows local); `reviewer`: acesso da coordenadora pela matriz
  * (a segunda opinião só existe com modo só leitura conferido).
  */
-export function taskView(x: TeamTask, o: { hasCheck: boolean; canAutoCheck: boolean; reviewer?: ReviewAccess }): TaskView {
+export function taskView(x: TeamTask, o: { hasCheck: boolean; canAutoCheck: boolean; reviewer?: ReviewAccess; now?: number; adopt?: string }): TaskView {
   const head = taskHeadline(x)
-  // Sem resultado nesta versão: nunca rodou, não concluiu, ou rodou numa versão anterior da pasta (E2: verificação independente).
+  // Sem resultado nesta versão: nunca rodou, não concluiu, rodou numa versão anterior da pasta (E2: verificação
+  // independente), voltou depois do prazo ou é de outro comando que não o exigido pela tarefa.
   const missing = !x.check || x.check.status === 'not_configured' || x.check.status === 'not_run' || x.check.status === 'unknown' || otherVersion(x, x.check.candidate)
-  const check = !checkable(x) || !missing || !o.canAutoCheck ? null : o.hasCheck ? 'run' : 'configure'
+    || !!x.check.expired || (!!x.config.command && !!x.check.command && x.check.command !== x.config.command)
+  // Sem comando exigido pela tarefa, não há teste a rodar por ela: o do projeto só entra pela troca registrada (adopt).
+  const check = !checkable(x) || !missing || !o.canAutoCheck || (!x.config.command && !!o.adopt) ? null : o.hasCheck ? 'run' : 'configure'
+  const adopt = o.adopt && o.adopt !== x.config.command && o.canAutoCheck && canChangeCriterion(x) ? o.adopt : null
   const confirm = canConfirm(x)
+  // POST-001: cabe decidir, mas o teste configurado ainda não passou nesta versão (o cartão diz por que não há Confirmar).
+  const hold = !confirm && awaitsDecision(x)
   const opinion = !!o.reviewer?.ok && canAskOpinion(x)
   const findings = canExtend(x) ? correctionsFor(x) : []
-  return { ...head, facts: taskFacts(x), canConfirm: confirm, check, opinion, findings, round: { n: x.revision, max: roundsAllowed(x) },
-    next: nextStep(x, { confirm, check, opinion, fix: findings.length > 0 }) }
+  const reconcile = findings.length > 0 && !x.bind
+  const now = o.now ?? Date.now()
+  const facts = taskFacts(x)
+  // O teste que a tarefa exige e o que o projeto usa agora, quando são diferentes (o cartão explica antes da troca).
+  if (adopt) facts.push({ label: t('Teste exigido'), origin: 'app', tone: 'warn', value: x.config.command ? t('{cmd} · o projeto agora usa {other}', { cmd: x.config.command, other: adopt }) : t('nenhum · o projeto agora usa {other}', { other: adopt }) })
+  return { ...head, facts, canConfirm: confirm, check, opinion, findings, round: { n: x.revision, max: roundsAllowed(x) }, adopt, reconcile,
+    opinionExtends: opinion && !reserveStep(x, 'call', now).ok, checkExtends: check === 'run' && !reserveStep(x, 'check', now).ok,
+    next: nextStep(x, { confirm, check, opinion, fix: findings.length > 0, hold, adopt, reconcile }) }
 }
 
 /** O próximo passo numa frase, com as ações que o cartão oferece agora (na ordem dos botões). */
-export function nextStep(x: TeamTask, a: { confirm: boolean; check: 'run' | 'configure' | null; opinion: boolean; fix: boolean }): string | undefined {
+export function nextStep(x: TeamTask, a: { confirm: boolean; check: 'run' | 'configure' | null; opinion: boolean; fix: boolean; hold?: boolean; adopt?: string | null; reconcile?: boolean }): string | undefined {
   if (x.state === 'running' || x.state === 'superseded' || x.state === 'answered' || (x.confirmation && !x.stale)) return undefined
   const steps = [
+    a.reconcile && t('vincular esta tarefa'),
     a.fix && t('pedir a correção dos achados'),
     a.check === 'run' && t('rodar o teste'),
     a.check === 'configure' && t('configurar o teste'),
+    a.adopt && t('trocar o teste exigido para {cmd}', { cmd: a.adopt }),
     a.opinion && t('pedir uma segunda opinião'),
     a.confirm && t('conferir a alteração e confirmar')
   ].filter(Boolean) as string[]
+  const hold = a.hold ? ` ${t('Para confirmar, o teste do projeto precisa passar nesta versão.')}` : ''
   if (!steps.length) {
     if (x.state === 'cancelled') return undefined
     // Sem ação no cartão: o caminho é conferir a pasta e pedir de novo (nada é reenviado sozinho).
-    return t('Próximo passo: conferir a pasta e enviar o objetivo de novo, se ainda fizer sentido.')
+    return t('Próximo passo: conferir a pasta e enviar o objetivo de novo, se ainda fizer sentido.') + hold
   }
   const list = steps.length === 1 ? steps[0] : `${steps.slice(0, -1).join(', ')} ${t('ou')} ${steps.at(-1)}`
-  return t('Próximo passo: {steps}.', { steps: list })
+  return t('Próximo passo: {steps}.', { steps: list }) + hold
 }
 
 export const ORIGIN_LABEL: Record<Origin, string> = { app: 'Volitt', reviewer: 'revisora', writer: 'implementadora', you: 'você' }

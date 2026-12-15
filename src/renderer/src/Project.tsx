@@ -1,9 +1,10 @@
 import { FolderOpen, Loader2, Sparkles, Terminal, Trash2, X } from 'lucide-react'
 import { getLang, t } from '../../shared/i18n'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CHECK_DEFAULTS, CHECK_LIMITS, profileDraft, profileToSave, readCheckConfig } from '../../shared/acceptance'
 import { EFFORT_LABEL, capabilitiesFor, modelLabel } from '../../main/adapters'
 import type { Option } from '../../shared/types'
+import { CHEAP_MODEL, SUGGEST_MAX, suggestDestinations, type SuggestHelper } from '../../shared/suggest'
 import { connOptions } from './Settings'
 import { api, paneCfg, uid, type AppState, type PaneCfg, type Profile } from './state'
 import { AutoText, Select } from './ui'
@@ -82,10 +83,24 @@ export function ProjectDialog({ state, initial, onSave, onDelete, onClose }: {
   const name = (i: 0 | 1) => state.agents.find((a) => a.id === p.team[i].agentId)?.name ?? 'AB'[i]
 
   // A IA escolhe modelo e esforço de cada lado pelo projeto (descrição, instruções e a pasta).
+  // POST-012: antes de enviar, a pessoa vê o destino (uma CLI desta máquina que o projeto usa) e o texto exato; só esse
+  // destino recebe o pedido. Projeto por SSH ou sem agente que sirva: sem envio, escolha à mão.
   const [suggesting, setSuggesting] = useState(false)
   const [why, setWhy] = useState('')
-  const suggest = async () => {
-    setSuggesting(true); setWhy('')
+  const [ask, setAsk] = useState<{ to: SuggestHelper; text: string; names: number; readme: string | null } | null>(null)
+  const suggestBtn = useRef<HTMLButtonElement>(null)
+  // Ao fechar a prévia (cancelar ou enviar), o foco volta ao botão quando ele estiver habilitado de novo.
+  const refocus = useRef(false)
+  useEffect(() => { if (refocus.current && !ask && !suggesting) { refocus.current = false; suggestBtn.current?.focus() } }, [ask, suggesting])
+  const agentIds = (p.coordinator === 1 ? [1, 0] : [0, 1]).map((i) => p.team[i as 0 | 1].agentId)
+  const dests = suggestDestinations(state, { agentIds, connectionId: p.connectionId })
+  const destName = (to: SuggestHelper) => (dests !== 'remote' && dests.find((d) => d.to === to)?.name) || to
+  const noSuggest = dests === 'remote' ? t('A sugestão usa uma CLI desta máquina; num projeto por SSH, escolha os modelos à mão.')
+    : !dests.length ? t('Nenhum agente deste projeto serve para a sugestão nesta máquina; escolha os modelos à mão.') : ''
+  const closeAsk = () => { refocus.current = true; setAsk(null) }
+  const openAsk = async () => {
+    if (dests === 'remote' || !dests.length) return
+    setWhy('')
     const sides = ([0, 1] as const).map((i) => {
       const cfg = p.team[i]
       const models = modelOptions(state, cfg.agentId).filter((m) => m.id)
@@ -93,9 +108,22 @@ export function ProjectDialog({ state, initial, onSave, onDelete, onClose }: {
         models.map((m) => `${m.id} = ${m.label} [esforços: ${(effortOptions(state, cfg.agentId, m.id) ?? []).filter((e) => e.id).map((e) => e.id).join(', ') || 'nenhum'}]`).join('; ')
     })
     const text = `Projeto: ${p.name || '(sem nome)'}\nPasta: ${p.path}\nInstruções: ${p.instructions || '—'}\nPronto quando: ${p.criteria || '—'}\nEscreva o "porque" em: ${getLang() === 'en' ? 'English' : 'português'}\n\n${sides.join('\n')}`
-    const out = await api.suggestSetup(text, ssh ? undefined : p.path.trim() || undefined).catch(() => null)
+    // Só lê a pasta (nada sai daqui): nomes da raiz e o começo do README entram no texto que a pessoa vê.
+    const folder = p.path.trim() ? await api.suggestFolder(p.path.trim(), p.connectionId).catch(() => null) : null
+    const all = text + (folder?.text ?? '')
+    setAsk({ to: dests[0].to, text: all.length > SUGGEST_MAX ? all.slice(-SUGGEST_MAX) : all, names: folder?.names ?? 0, readme: folder?.readme ?? null })
+  }
+  const suggest = async () => {
+    if (!ask) return
+    const sent = ask
+    closeAsk(); setSuggesting(true)
+    const res = await api.suggestSetup({ text: sent.text, to: sent.to, agentIds, connectionId: p.connectionId }).catch(() => null)
     setSuggesting(false)
-    const r = pickSuggestion(out)
+    if (res && !res.ok) {
+      return setErr(res.reason === 'unavailable' ? t('{name} não respondeu. Nada foi enviado a outro provedor; escolha os modelos à mão.', { name: destName(sent.to) })
+        : t('A sugestão não foi enviada: o destino não é um dos agentes deste projeto nesta máquina.'))
+    }
+    const r = pickSuggestion(res?.ok ? res.text : null)
     if (!r) return setErr(t('A IA não conseguiu sugerir agora.'))
     const team = [...p.team] as [PaneCfg, PaneCfg]
     ;(['a', 'b'] as const).forEach((k, i) => {
@@ -171,10 +199,29 @@ export function ProjectDialog({ state, initial, onSave, onDelete, onClose }: {
             ))}
           </div>
           <div className="suggest-row">
-            <button className="btn sm-btn" onClick={suggest} disabled={suggesting} title={t('A IA escolhe modelo e esforço de cada lado para este projeto')}>
+            <button ref={suggestBtn} className="btn sm-btn" onClick={openAsk} disabled={suggesting || !!ask || !!noSuggest} aria-expanded={!!ask}
+              title={noSuggest || t('A IA escolhe modelo e esforço de cada lado para este projeto')}>
               {suggesting ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}{t('Sugerir modelos com IA')}</button>
-            {why && <span className="muted">{why}</span>}
+            {noSuggest ? <span className="muted">{noSuggest}</span> : why && <span className="muted">{why}</span>}
           </div>
+          {ask && (
+            <div className="suggest-ask" role="group" aria-label={t('Enviar para a sugestão')}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); closeAsk() } }}>
+              {dests !== 'remote' && dests.length > 1 && (
+                <div className="seg" role="radiogroup" aria-label={t('Destino da sugestão')}>
+                  {dests.map((d) => <button key={d.to} role="radio" aria-checked={ask.to === d.to} className={ask.to === d.to ? 'on' : ''} onClick={() => setAsk({ ...ask, to: d.to })}>{d.name}</button>)}
+                </div>
+              )}
+              <p>{t('Destino: {name}, modelo {model}, nesta máquina. Nenhum outro provedor recebe este texto.', { name: destName(ask.to), model: CHEAP_MODEL[ask.to] })}</p>
+              <p className="muted">{t('Vai: nome, pasta, instruções e critério do projeto, e os modelos de cada lado.')}
+                {ask.names > 0 && ' ' + (ask.readme ? t('Da pasta: nomes de {n} arquivo(s) da raiz e o começo do {readme}.', { n: ask.names, readme: ask.readme }) : t('Da pasta: nomes de {n} arquivo(s) da raiz.', { n: ask.names }))}</p>
+              <details><summary>{t('Ver o texto exato')}</summary><pre className="suggest-text">{ask.text}</pre></details>
+              <div className="suggest-row">
+                <button className="btn primary sm-btn" autoFocus onClick={suggest}>{t('Enviar para {name}', { name: destName(ask.to) })}</button>
+                <button className="btn sm-btn" onClick={closeAsk}>{t('Cancelar')}</button>
+              </div>
+            </div>
+          )}
 
           <AutoText className="textarea" value={p.instructions} placeholder={t('Instruções para os agentes (opcional)')} onChange={(v) => set({ instructions: v })} />
           <AutoText className="textarea" value={p.criteria} placeholder={t('Quando está pronto? (opcional)')} onChange={(v) => set({ criteria: v })} />

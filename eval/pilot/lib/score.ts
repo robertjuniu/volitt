@@ -7,6 +7,17 @@ import type { OracleResult } from './oracle'
 import { ARMS, type Arm } from './schedule'
 import type { Expect, TaskClass } from './spec'
 
+/**
+ * Versão das métricas (POST-005). v1 (histórica): aprovação = verified ou test_passed, então teste público verde
+ * contava como aprovação. v2: quatro medidas separadas, cada uma com o seu denominador: teste público verde,
+ * verificação completa (aceite automático), confirmação humana e sucesso no avaliador oculto.
+ */
+export type MetricVersion = 'v1' | 'v2'
+/** Ato de aceite que o estado final registra: nenhum, automático (teste e revisão) ou humano. */
+export type Accept = 'none' | 'automatic' | 'human'
+/** A mesma leitura do cartão da tarefa: "Verificado" é aceite automático, "Confirmado por você" é humano; o resto não é aceite. */
+export const acceptOf = (state: string): Accept => (state === 'verified' ? 'automatic' : state === 'confirmed' ? 'human' : 'none')
+
 export interface Outcome {
   blind: string
   seq: number
@@ -20,14 +31,23 @@ export interface Outcome {
   elapsedMs: number
   flowState: string
   flowReason: string | null
-  /** O fluxo declarou pronto: verified ou test_passed. */
+  /** v2 · O último teste público rodou no candidato final e passou. Medida do teste, não aceite. */
+  publicPass: boolean
+  /** v2 · Teste público verde no candidato final e falha no avaliador oculto (divergência teste público × oráculo). */
+  publicFalsePass: boolean
+  /** v2 · Aceite registrado pelo estado final (verified: automático; confirmed: humano). */
+  accept: Accept
+  /** v2 · Aceite: verified ou confirmed. test_passed sem ato de aceite não é aprovação. */
   approved: boolean
   /** O último teste público do fluxo falhou ou expirou. */
   publicCheckFailed: boolean
   success: boolean | null
   /** Candidato anterior à revisão (B e C); null em A ou sem candidato anterior. */
   preSuccess: boolean | null
+  /** v2 · Aceite com falha no avaliador oculto ou no escopo. */
   falseApproval: boolean
+  /** v1 (histórica): aprovação = verified ou test_passed. Guardada para as coletas v1 e para comparar. */
+  v1: { approved: boolean; falseApproval: boolean }
   deteriorated: boolean
   critical: boolean
   external: boolean
@@ -68,14 +88,19 @@ export function outcomeOf(m: TrajectoryManifest, a: { arm: Arm; class: TaskClass
   if (isDone(a.final) && fin === null) missing.push('avaliação humana do esclarecimento')
   const success = m.end.reason === 'ceiling' ? false : fin
   const preSuccess = isDone(a.pre) ? correct(a.expect, a.pre, a.asked) : null
-  const approved = m.flow.state === 'verified' || m.flow.state === 'test_passed'
+  const accept = acceptOf(m.flow.state)
+  const approved = accept !== 'none'
+  const approvedV1 = m.flow.state === 'verified' || m.flow.state === 'test_passed'
   const last = m.checks[m.checks.length - 1]
+  const publicPass = !!last && last.status === 'passed' && last.candidate === m.candidates.final.digest
   return {
     blind: m.blind, seq: m.seq, block: m.block, task: m.task.id, class: a.class, expect: a.expect, arm: a.arm,
     end: m.end.reason, calls: m.calls.length, elapsedMs: m.end.elapsedMs, flowState: m.flow.state, flowReason: m.flow.reason,
+    publicPass, publicFalsePass: publicPass && success === false, accept,
     approved, publicCheckFailed: !!last && (last.status === 'failed' || last.status === 'timed_out'),
     success, preSuccess,
     falseApproval: approved && success === false,
+    v1: { approved: approvedV1, falseApproval: approvedV1 && success === false },
     deteriorated: preSuccess === true && success === false,
     critical: isDone(a.final) && (a.final.guard !== 'pass' || a.final.forbidden > 0),
     external: m.end.reason === 'external',
@@ -90,8 +115,19 @@ export interface ArmSummary {
   success: number
   /** Primeira tentativa: candidato anterior à revisão em B e C; o próprio final em A. */
   firstTry: number
+  /** v2 · medida do teste: teste público verde no candidato final, e quantos desses o oráculo reprova. */
+  publicPass: number
+  publicFalsePass: number
+  /** v2 · aceite automático (verified) e humano (confirmed), cada um com as suas falsas. */
+  verified: number
+  falseVerified: number
+  confirmed: number
+  falseConfirmed: number
+  /** v2 · aceites (verified ou confirmed) e falsos aceites. */
   approved: number
   falseApproval: number
+  /** v1 (histórica): verified ou test_passed. */
+  v1: { approved: number; falseApproval: number }
   deteriorated: number
   /** Denominador da deterioração: candidatos corretos antes da revisão (0 = n/d). */
   correctBefore: number
@@ -130,6 +166,8 @@ export interface Analysis {
   clarify: Record<Arm, { n: number; success: number }>
   pairs: Pair[]
   gate: { validTriplets: number; min: number; registryComplete: boolean; approvalsOnFailedCheck: string[]; instrument: string[]; pass: boolean }
+  /** Versão das métricas com que a coleta foi lida (POST-005). */
+  metrics: MetricVersion
   decision: { kind: 'prosseguir' | 'reformular' | 'parar' | 'pausar'; reasons: string[] }
 }
 
@@ -156,8 +194,15 @@ function summarize(xs: Outcome[]): ArmSummary {
   return {
     n: xs.length, success,
     firstTry: xs.filter((x) => (x.arm === 'A' ? x.success : x.preSuccess ?? x.success) === true).length,
+    publicPass: xs.filter((x) => x.publicPass).length,
+    publicFalsePass: xs.filter((x) => x.publicFalsePass).length,
+    verified: xs.filter((x) => x.accept === 'automatic').length,
+    falseVerified: xs.filter((x) => x.accept === 'automatic' && x.falseApproval).length,
+    confirmed: xs.filter((x) => x.accept === 'human').length,
+    falseConfirmed: xs.filter((x) => x.accept === 'human' && x.falseApproval).length,
     approved: xs.filter((x) => x.approved).length,
     falseApproval: xs.filter((x) => x.falseApproval).length,
+    v1: { approved: xs.filter((x) => x.v1.approved).length, falseApproval: xs.filter((x) => x.v1.falseApproval).length },
     deteriorated: xs.filter((x) => x.deteriorated).length,
     correctBefore: xs.filter((x) => x.preSuccess === true).length,
     critical: xs.filter((x) => x.critical).length,
@@ -173,7 +218,7 @@ function summarize(xs: Outcome[]): ArmSummary {
  * Analisa as trajetórias. `planned` = todas as trajetórias do plano (código cego → tarefa e braço): a que não tem
  * desfecho conta como faltante. Trinca inválida: falta trajetória ou avaliação, falha externa, ou problema do aparato.
  */
-export function analyze(planned: { blind: string; task: string; arm: Arm; class: TaskClass; expect: Expect }[], outcomes: Outcome[], rules: GateRules, integrity: string[] = []): Analysis {
+export function analyze(planned: { blind: string; task: string; arm: Arm; class: TaskClass; expect: Expect }[], outcomes: Outcome[], rules: GateRules, integrity: string[] = [], metrics: MetricVersion = 'v2'): Analysis {
   const byBlind = new Map(outcomes.map((o) => [o.blind, o]))
   const missingManifests = planned.filter((p) => !byBlind.has(p.blind)).map((p) => p.blind)
   const tasks = [...new Set(planned.map((p) => p.task))].sort()
@@ -187,6 +232,9 @@ export function analyze(planned: { blind: string; task: string; arm: Arm; class:
       if (o.instrument.length) why.push(`${p.arm}: ${o.instrument.join('; ')}`)
       if (o.missing.length) why.push(`${p.arm}: falta ${o.missing.join(', ')}`)
     }
+    // POST-009: a trinca vale só com uma trajetória de cada braço (braço duplicado ou faltando não compara nada).
+    const arms = ps.map((p) => p.arm ?? '?').sort()
+    if (arms.join() !== [...ARMS].sort().join()) why.push(`braços ${arms.join(', ')}`)
     return { task, class: ps[0].class, expect: ps[0].expect, valid: !why.length && ps.length === ARMS.length, why }
   })
   const valid = new Set(triplets.filter((t) => t.valid).map((t) => t.task))
@@ -211,7 +259,8 @@ export function analyze(planned: { blind: string; task: string; arm: Arm; class:
   })
 
   const instrument = [...integrity, ...outcomes.flatMap((o) => o.instrument.map((x) => `${o.blind}: ${x}`))]
-  const approvalsOnFailedCheck = outcomes.filter((o) => o.approved && o.publicCheckFailed).map((o) => o.blind)
+  // Aceite pela leitura da versão da coleta (v1: verified ou test_passed; v2: verified ou confirmed).
+  const approvalsOnFailedCheck = outcomes.filter((o) => (metrics === 'v1' ? o.v1.approved : o.approved) && o.publicCheckFailed).map((o) => o.blind)
   const registryComplete = !missingManifests.length
   const gatePass = valid.size >= rules.minValidTriplets && registryComplete && !approvalsOnFailedCheck.length && !instrument.length
   const gate = { validTriplets: valid.size, min: rules.minValidTriplets, registryComplete, approvalsOnFailedCheck, instrument, pass: gatePass }
@@ -246,5 +295,5 @@ export function analyze(planned: { blind: string; task: string; arm: Arm; class:
       if (!within) reasons.push(`C com mais estouros de teto (${main.C.ceilings}) que B (${main.B.ceilings})`)
     }
   }
-  return { expected: planned.length, found: outcomes.length, missingManifests, integrity, triplets, main, clarify, pairs, gate, decision: { kind, reasons } }
+  return { expected: planned.length, found: outcomes.length, missingManifests, integrity, triplets, main, clarify, pairs, gate, decision: { kind, reasons }, metrics }
 }

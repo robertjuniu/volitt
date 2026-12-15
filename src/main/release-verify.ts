@@ -103,25 +103,58 @@ export interface Signature {
   transient?: boolean
 }
 
-const PS_SIG = `$s = Get-AuthenticodeSignature -LiteralPath $env:VOLITT_SIG_FILE; [pscustomobject]@{ Status = [string]$s.Status; Subject = $s.SignerCertificate.Subject; Thumbprint = $s.SignerCertificate.Thumbprint } | ConvertTo-Json -Compress`
+// POST-014: o módulo vem do próprio Windows PowerShell ($PSHOME), por caminho, e o erro do cmdlet volta na saída.
+const PS_SIG = [
+  `$ErrorActionPreference = 'Stop'`,
+  `try {`,
+  `  Import-Module -Name (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1')`,
+  `  $s = Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:VOLITT_SIG_FILE`,
+  `  [pscustomobject]@{ Status = [string]$s.Status; Subject = $s.SignerCertificate.Subject; Thumbprint = $s.SignerCertificate.Thumbprint } | ConvertTo-Json -Compress`,
+  `} catch { [pscustomobject]@{ Error = [string]$_.Exception.Message } | ConvertTo-Json -Compress }`
+].join('\n')
+
+/**
+ * POST-014: Windows PowerShell do sistema, por caminho absoluto, com o caminho de módulos dele. O PSModulePath herdado
+ * (de um PowerShell 7, por exemplo) pode pôr à frente um módulo de outra edição, que não carrega no 5.1.
+ */
+export function verifierProcess(env: NodeJS.ProcessEnv = process.env, file = '') {
+  const root = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? 'C:\\Windows'
+  const home = join(root, 'System32', 'WindowsPowerShell', 'v1.0')
+  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !['PSMODULEPATH', 'VOLITT_SIG_FILE'].includes(k.toUpperCase())))
+  return { exe: join(home, 'powershell.exe'), env: { ...clean, PSModulePath: join(home, 'Modules'), VOLITT_SIG_FILE: file } }
+}
 
 /** Lê a saída do Get-AuthenticodeSignature. */
 export function readSignature(json: string): Signature {
   let j: any
   try { j = JSON.parse(json) } catch { return { status: 'unknown', subject: null, thumbprint: null, detail: 'saída ilegível', transient: true } }
+  // Erro do cmdlet (módulo que não carrega, caminho recusado): o motivo vai junto; ler de novo não muda nada.
+  if (typeof j?.Error === 'string') return { status: 'unknown', subject: null, thumbprint: null, detail: `verificador indisponível: ${j.Error.trim().slice(0, 300)}`, transient: false }
   const st = String(j?.Status ?? '')
   const status: Signature['status'] = st === 'Valid' ? 'valid' : st === 'NotSigned' ? 'unsigned' : st ? 'invalid' : 'unknown'
   return { status, subject: typeof j?.Subject === 'string' && j.Subject ? j.Subject : null, thumbprint: typeof j?.Thumbprint === 'string' ? j.Thumbprint : null, detail: st || null,
     ...(status === 'unknown' ? { transient: true } : {}) }
 }
 
-/** Assinatura de um arquivo, pelo PowerShell do Windows. O caminho vai por variável de ambiente, nunca no comando. */
-export function authenticode(file: string, platform = process.platform): Promise<Signature> {
+/**
+ * Assinatura de um arquivo, pelo PowerShell do Windows. O caminho vai por variável de ambiente, nunca no comando.
+ * `o.powershell` só existe para o teste do verificador ausente.
+ */
+export function authenticode(file: string, platform = process.platform, o: { powershell?: string } = {}): Promise<Signature> {
   if (platform !== 'win32') return Promise.resolve({ status: 'unknown', subject: null, thumbprint: null, detail: 'só no Windows' })
   if (!existsSync(file)) return Promise.resolve({ status: 'unknown', subject: null, thumbprint: null, detail: 'arquivo ausente' })
-  return new Promise((res) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS_SIG], {
-    env: { ...process.env, VOLITT_SIG_FILE: file }, windowsHide: true, timeout: 60_000, maxBuffer: 1 << 20
-  }, (err, out) => res(err && !out ? { status: 'unknown', subject: null, thumbprint: null, detail: 'não deu para conferir', transient: true } : readSignature(String(out).trim()))))
+  const v = verifierProcess(process.env, file)
+  const exe = o.powershell ?? v.exe
+  if (!existsSync(exe)) return Promise.resolve({ status: 'unknown', subject: null, thumbprint: null, detail: `verificador indisponível: ${exe} não existe`, transient: false })
+  return new Promise((res) => execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', PS_SIG], {
+    env: v.env, windowsHide: true, timeout: 60_000, maxBuffer: 1 << 20
+  }, (err: any, out, errOut) => {
+    if (String(out).trim()) return res(readSignature(String(out).trim()))
+    // Sem saída: tempo esgotado pode passar; o resto vem com a primeira linha do erro.
+    const why = String(errOut ?? '').split(/\r?\n/).map((l) => l.trim()).find(Boolean)
+    res(err?.killed ? { status: 'unknown', subject: null, thumbprint: null, detail: 'não deu para conferir: o verificador não respondeu a tempo', transient: true }
+      : { status: 'unknown', subject: null, thumbprint: null, detail: why ? `verificador indisponível: ${why.slice(0, 300)}` : 'não deu para conferir', transient: !why })
+  }))
 }
 
 /** Pausa antes da segunda leitura de uma assinatura que não deu para conferir. */

@@ -19,7 +19,7 @@ describe('parseReview: um único bloco, vocabulário versionado', () => {
   })
 
   test('v1 revise com achado localizado é válido e vira texto para a escritora', () => {
-    const r = parseReview(block({ decision: 'revise', criteria: ['c1'], findings: [{ criterionId: 'c1', artifactRef: 'diff-r2', observation: 'falta tratar zero' }] }), ctx)
+    const r = parseReview(block({ v: 1, decision: 'revise', criteria: ['c1'], findings: [{ criterionId: 'c1', artifactRef: 'diff-r2', observation: 'falta tratar zero' }] }), ctx)
     assert.equal(r.status, 'valid')
     assert.deepEqual(r.findings, ['c1 · diff-r2: falta tratar zero'])
   })
@@ -34,16 +34,16 @@ describe('parseReview: um único bloco, vocabulário versionado', () => {
     ['bloco sem fechamento', '```review\n{"decisao":"aprovado"}', 'unterminated'],
     ['JSON quebrado', block('{decisao: aprovado}'), 'malformed'],
     ['enum por prefixo (legado)', block({ decisao: 'approved pending verification' }), 'unknown_decision'],
-    ['enum por prefixo (v1)', block({ decision: 'accept pending', criteria: ['c1'], findings: [] }), 'unknown_decision'],
-    ['v1 com caixa diferente', block({ decision: 'Accept', criteria: ['c1'], findings: [] }), 'unknown_decision'],
+    ['enum por prefixo (v1)', block({ v: 1, decision: 'accept pending', criteria: ['c1'], findings: [] }), 'unknown_decision'],
+    ['v1 com caixa diferente', block({ v: 1, decision: 'Accept', criteria: ['c1'], findings: [] }), 'unknown_decision'],
     ['versão principal desconhecida', block({ v: 2, decision: 'accept', criteria: ['c1'], findings: [] }), 'unknown_version'],
     ['campo a mais no v1', block({ decision: 'accept', criteria: ['c1'], findings: [], evidencias: ['x'] }), 'wrong_types'],
-    ['critérios vazios', block({ decision: 'accept', criteria: [], findings: [] }), 'wrong_types'],
+    ['critérios vazios', block({ v: 1, decision: 'accept', criteria: [], findings: [] }), 'wrong_types'],
     ['decisão com tipo errado (legado)', block({ decisao: ['aprovado'] }), 'wrong_types'],
     ['correções com tipo errado (legado)', block({ decisao: 'aprovado', correcoes: 'nada' }), 'wrong_types'],
     ['legado e v1 juntos', block({ decisao: 'aprovado', decision: 'accept' }), 'mixed_protocol'],
-    ['critério de outra tarefa', block({ decision: 'accept', criteria: ['c9'], findings: [] }), 'unknown_criterion'],
-    ['evidência de outra revisão', block({ decision: 'revise', criteria: ['c1'], findings: [{ criterionId: 'c1', artifactRef: 'diff-r1', observation: 'x' }] }), 'foreign_evidence'],
+    ['critério de outra tarefa', block({ v: 1, decision: 'accept', criteria: ['c9'], findings: [] }), 'unknown_criterion'],
+    ['evidência de outra revisão', block({ v: 1, decision: 'revise', criteria: ['c1'], findings: [{ criterionId: 'c1', artifactRef: 'diff-r1', observation: 'x' }] }), 'foreign_evidence'],
     ['corrigir sem itens (legado)', block({ decisao: 'corrigir', correcoes: [] }), 'no_findings'],
     ['array no lugar do objeto', block('["aprovado"]'), 'wrong_types']
   ]
