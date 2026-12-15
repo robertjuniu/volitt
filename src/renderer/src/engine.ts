@@ -219,11 +219,19 @@ const bytes = (x: string) => new TextEncoder().encode(x).length
 /** O que uma chamada deixa para o registro da tarefa (o motor da Equipe completa ordem, papel e rodada). */
 export type CallMeta = Omit<CallRecord, 'n' | 'role' | 'round' | 'retry'>
 
+/** Nome do agente de uma fala: o gravado nela; numa fala antiga, sem registro, o agente que está no lado agora. */
+const saidBy = (m: Msg, current: string) => m.agent ?? current
+/** Registro do agente de um lado para gravar na fala (vazio se o agente não estiver no cadastro). */
+export function agentTag(s: AppState | null | undefined, c: Conversation, idx: 0 | 1): { agent?: string } {
+  const a = s?.agents.find((x) => x.id === c.panes[idx].agentId)
+  return a ? { agent: a.name } : {}
+}
+
 /** Conversa inteira em texto (os dois lados, em ordem), para resumos. */
 export function conversationText(s: AppState, c: Conversation) {
   const name = (i: number) => s.agents.find((a) => a.id === c.panes[i].agentId)?.name ?? `Agente ${'AB'[i]}`
   return c.panes.flatMap((p, i) => p.messages.filter((m) => (m.from === 'user' || m.from === 'agent') && textOf(m))
-    .map((m) => ({ ts: m.ts, line: m.from === 'user' ? `Usuário para ${name(i)}: ${textOf(m)}` : `${name(i)}: ${textOf(m)}` })))
+    .map((m) => ({ ts: m.ts, line: m.from === 'user' ? `Usuário para ${saidBy(m, name(i))}: ${textOf(m)}` : `${saidBy(m, name(i))}: ${textOf(m)}` })))
     .sort((a, b) => a.ts - b.ts).map((x) => x.line).join('\n\n')
 }
 
@@ -231,7 +239,7 @@ export function conversationText(s: AppState, c: Conversation) {
 export function sideText(s: AppState, c: Conversation, idx: 0 | 1) {
   const name = s.agents.find((a) => a.id === c.panes[idx].agentId)?.name ?? 'Agente'
   const lines = c.panes[idx].messages.filter((m) => (m.from === 'user' || m.from === 'agent') && textOf(m))
-    .map((m) => (m.from === 'user' ? `Usuário: ${textOf(m)}` : `${name}: ${textOf(m)}`))
+    .map((m) => (m.from === 'user' ? `Usuário: ${textOf(m)}` : `${saidBy(m, name)}: ${textOf(m)}`))
   return { name, all: lines.join('\n\n'), recent: lines.slice(-3).map((l) => (l.length > 2500 ? l.slice(0, 2500) + '…' : l)).join('\n\n') }
 }
 /** Apresentação do Volitt, enviada uma vez por sessão (e de novo após troca de agente ou de pasta). Fica fora da tela. */
@@ -281,12 +289,12 @@ function cutMiddle(text: string, max: number) {
  * respostas mais antigas viram uma linha com o tamanho. Nada some em silêncio: o que não entrou está sinalizado.
  */
 function peerText(fresh: Msg[], oname: string) {
-  const lines: (string | null)[] = fresh.map((m) => (m.from === 'user' ? `Usuário para ${oname}: ${textOf(m)}` : null))
+  const lines: (string | null)[] = fresh.map((m) => (m.from === 'user' ? `Usuário para ${saidBy(m, oname)}: ${textOf(m)}` : null))
   let room = PEER_LIMIT - lines.reduce((n, l) => n + (l?.length ?? 0), 0)
   for (let i = fresh.length - 1; i >= 0; i--) {
     if (lines[i] !== null) continue
-    const full = textOf(fresh[i]), line = `${oname}: ${cutMiddle(full, PEER_ITEM)}`
-    lines[i] = line.length <= room ? line : `${oname}: [resposta omitida por tamanho: ${full.length} caracteres]`
+    const who = saidBy(fresh[i], oname), full = textOf(fresh[i]), line = `${who}: ${cutMiddle(full, PEER_ITEM)}`
+    lines[i] = line.length <= room ? line : `${who}: [resposta omitida por tamanho: ${full.length} caracteres]`
     room -= lines[i]!.length
   }
   return lines.join('\n\n')
@@ -390,10 +398,12 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const agent = s.agents.find((a) => a.id === pane.agentId)
     const connection = s.connections.find((c) => c.id === conv.connectionId)
     const k = paneKey(convId, idx)
+    // Cada fala guarda o agente deste lado agora: depois de uma troca, o repasse continua dizendo quem disse o quê.
+    const by = agentTag(s, conv, idx)
     // Agente ocupado: a mensagem do usuário entra na fila e é entregue quando ele terminar o passo atual.
     // Equipe rodando: a mensagem também espera, mesmo com o lado parado entre etapas (teste, diff), para não rodar junto com o ciclo.
     if ((runIds.current[k] || (teamRuns.current.has(convId) && !o.team)) && (o.from ?? 'user') === 'user') {
-      appendMsg(convId, idx, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], status: 'queued', files: o.attachments })
+      appendMsg(convId, idx, { id: uid(), from: 'user', ...by, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], status: 'queued', files: o.attachments })
       return { ok: true, text: '' }
     }
     if (!agent || !connection) {
@@ -426,9 +436,9 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const markSeen = () => { if (o.share && !slash) update((st) => mapPane(st, convId, idx, (p) => ({ ...p,
       peerSeenAt: Math.max(p.peerSeenAt ?? 0, seen.peerSeenAt), memSeenAt: Math.max(p.memSeenAt ?? 0, seen.memSeenAt) }))) }
     // O anexo fica registrado na mensagem (E7 · T29): é assim que a limpeza sabe que ele está em uso.
-    if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], ...(o.attachments?.length ? { files: o.attachments } : {}) })
+    if (!o.silentUser) appendMsg(convId, idx, { id: uid(), from: o.from ?? 'user', peer: o.peer, ...by, ts: Date.now(), parts: [{ k: 'text', text: o.userText ?? prompt }], ...(o.attachments?.length ? { files: o.attachments } : {}) })
     const replyId = uid()
-    appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
+    appendMsg(convId, idx, { id: replyId, from: 'agent', ...by, ts: Date.now(), parts: [], status: 'streaming' })
     // Primeira mensagem dá nome à conversa.
     update((st) => mapConv(st, convId, (c) => (c.title === 'Nova conversa' && (o.from ?? 'user') === 'user'
       ? { ...c, title: (o.userText ?? prompt).replace(/\s+/g, ' ').slice(0, 60), autoTitle: true } : c)))
@@ -744,7 +754,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const other = folderBusy(convId, folder)
     if (conv && other) {
       const ci = conv.coordinator
-      appendMsg(convId, ci, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: goal }], files: attachments })
+      appendMsg(convId, ci, { id: uid(), from: 'user', ...agentTag(stateRef.current, conv, ci), ts: Date.now(), parts: [{ k: 'text', text: goal }], files: attachments })
       const why = t('Outra conversa já está rodando a Equipe nesta pasta. Espere ela terminar ou separe uma branch para a implementadora; o objetivo ficou aqui para reenviar.')
       appMsg(convId, ci, [{ k: 'text', text: why }], why)
       return Promise.resolve({ status: 'busy', taskId: other.taskId })
@@ -1027,7 +1037,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     let handoff: Brief
     if (!reviewer) {
       // Sem coordenadora autônoma: a implementadora recebe o objetivo e a pessoa confere a entrega.
-      appendMsg(convId, ci, { id: uid(), from: 'user', ts: Date.now(), parts: [{ k: 'text', text: goal }], files: attachments })
+      appendMsg(convId, ci, { id: uid(), from: 'user', ...agentTag(s1, conv1, ci), ts: Date.now(), parts: [{ k: 'text', text: goal }], files: attachments })
       const intro = solo
         ? t('Tarefa sem revisão automática: {i} implementa, o teste do projeto roda e você confere. Se quiser, peça uma segunda opinião a {c} no cartão da tarefa.', { c: name(ci), i: name(ii) })
         : t('Equipe sem revisão automática: {c} não planeja nem revisa sozinha ({why}). {i} implementa e você confere a entrega.', { c: name(ci), i: name(ii), why: reviewAccessText((access as { reason: ReviewAccessRefusal }).reason) })
@@ -1365,7 +1375,7 @@ export function useEngine(stateRef: React.MutableRefObject<AppState | null>, upd
     const saved = info.msgId ? conv.panes[idx].messages.find((m) => m.id === info.msgId) : undefined
     const replyId = saved?.id ?? uid()
     if (saved) update((st) => mapPane(st, convId, idx, (p) => mapMsg(p, replyId, (m) => ({ ...m, status: 'streaming' }))))
-    else appendMsg(convId, idx, { id: replyId, from: 'agent', ts: Date.now(), parts: [], status: 'streaming' })
+    else appendMsg(convId, idx, { id: replyId, from: 'agent', ...agentTag(stateRef.current, conv, idx), ts: Date.now(), parts: [], status: 'streaming' })
     let last = saved?.runSeq ?? 0
     runIds.current[k] = info.runId
     setRt(k, { status: 'thinking', runId: info.runId, startedAt: info.call?.startedAt ?? Date.now() })

@@ -26,6 +26,11 @@ export interface Msg {
   id: string
   from: 'user' | 'agent' | 'app' | 'peer'
   peer?: string
+  /**
+   * Agente que estava neste lado quando a fala aconteceu: quem respondeu, ou a quem o usuário falou. Depois de uma troca
+   * de agente, o repasse e o contexto compartilhado usam este nome. Falas antigas não têm: vale o agente atual do lado.
+   */
+  agent?: string
   parts: Part[]
   ts: number
   /** Quando a resposta do agente terminou. O contexto compartilhado usa esse horário, porque o texto muda até o fim. */
