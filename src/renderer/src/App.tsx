@@ -6,13 +6,16 @@ import { Activity, fileUrl, normUrl } from './Activity'
 import { Floating } from './Floating'
 import { ChatPane } from './ChatPane'
 import { Composer, type ComposerHandle } from './Composer'
-import { paneKey, sessionKey, sideText, useEngine } from './engine'
+import { checkRunning, shouldStopOnEscape, helpersFor, paneKey, sessionKey, sideText, useEngine } from './engine'
 import { Home, type StartOpts } from './Home'
 import { ProjectDialog } from './Project'
+import { readCheckConfig, roundsAllowed, taskCheckAuth } from '../../shared/acceptance'
+import type { ReviewAccess } from '../../shared/review-access'
+import type { TaskActions } from './TaskCard'
 import { SettingsModal, type SettingsTab } from './Settings'
 import { Sidebar } from './Sidebar'
 import {
-  api, detectKey, mapConv, mapPane, newConversation, paneCfg, uid, usageKey, useAppState,
+  api, detectKey, mapConv, mapPane, newConversation, paneCfg, restartPane, uid, usageKey, useAppState, withDetection, withSideSummary,
   type AppState, type Detections, type Pane, type PaneCfg, type Profile
 } from './state'
 import { Logo, sideColor } from './ui'
@@ -26,6 +29,9 @@ export default function App() {
   const stateRef = useRef<AppState | null>(null)
   stateRef.current = state
   const engine = useEngine(stateRef, update)
+  // Recarga da tela (E5 · T23): uma vez, com o estado carregado, retoma o que seguiu no processo principal.
+  const resumed = useRef(false)
+  useEffect(() => { if (state && !resumed.current) { resumed.current = true; void engine.resume() } }, [state, engine])
   const [detections, setDetections] = useState<Detections>({})
   const [settings, setSettings] = useState<SettingsTab | null>(null)
   const [home, setHome] = useState<{ profileId?: string; n: number }>({ n: 0 })
@@ -84,9 +90,8 @@ export default function App() {
       api.detect(conn, a).then((r: Detection) => {
         setDetections((d) => ({ ...d, [k]: r }))
         if (r.found) api.fetchUsage(conn, a).then((w) => { if (w) update((st) => ({ ...st, usage: { ...st.usage, [usageKey(conn.id, a.id)]: { ...st.usage[usageKey(conn.id, a.id)], windows: w, plan: 'subscription', updatedAt: Date.now() } } })) }).catch(() => {})
-        if (r.commands?.length) update((st) => ({ ...st, cliCommands: { ...st.cliCommands, [a.id]: r.commands! } }))
-        if (r.models?.length) update((st) => ({ ...st, learnedModels: { ...st.learnedModels, [a.id]: r.models! },
-          modelEfforts: r.efforts ? { ...st.modelEfforts, [a.id]: r.efforts } : st.modelEfforts }))
+        // POST-013: o catálogo fica com a conexão e a versão do diagnóstico (withDetection).
+        update((st) => withDetection(st, conn.id, a.id, r))
       })
         .catch((e) => setDetections((d) => ({ ...d, [k]: { agentId: a.id, found: false, error: String(e?.message ?? e) } })))
     }
@@ -95,6 +100,18 @@ export default function App() {
   useEffect(() => { if (loaded) runDetect('local') }, [loaded, runDetect])
 
   const conv = state?.conversations.find((c) => c.id === state.activeId)
+  // E2: ao abrir uma conversa, a última tarefa é conferida contra a pasta (só leitura no git).
+  useEffect(() => { if (conv?.id) engine.recheckTask(conv.id) }, [conv?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Leitura efetiva da coordenadora desta conversa (POST-003): o main decide; o cartão só oferece a segunda opinião com ela.
+  const coordPane = conv?.panes[conv.coordinator]
+  const readKey = conv ? `${conv.id}|${coordPane!.agentId}|${conv.connectionId}|${coordPane!.cwd ?? conv.path}` : ''
+  const [coordRead, setCoordRead] = useState<{ key: string; access: ReviewAccess } | null>(null)
+  useEffect(() => {
+    if (!conv) return
+    let live = true
+    engine.readAccessOf(conv.id).then((access) => { if (live) setCoordRead({ key: readKey, access }) })
+    return () => { live = false }
+  }, [readKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const connection = conv ? state!.connections.find((c) => c.id === conv.connectionId) : undefined
   const profile = conv?.profileId ? state!.profiles.find((p) => p.id === conv.profileId) : undefined
   useEffect(() => {
@@ -152,6 +169,19 @@ export default function App() {
   const teamRun = conv ? engine.team[conv.id] : undefined
   const paneBusy = (i: 0 | 1) => !!(conv && engine.runtime[paneKey(conv.id, i)]?.runId)
   const busy = !!conv && (!!teamRun || (conv.target === 'team' ? paneBusy(0) || paneBusy(1) : paneBusy(conv.target)))
+  // Teste do projeto pedido no cartão ou recuperado depois da recarga: o Parar e o Esc alcançam o processo dele.
+  const stoppable = !!conv && checkRunning(conv, engine.laterChecks)
+  // 4ª rodada: com o teste rodando, o Esc para mesmo com o foco fora do Composer (por exemplo, logo depois de clicar em
+  // "Rodar teste" no cartão). Não age se outro elemento já tratou o Esc (Composer, diálogo, menu) nem com diálogo aberto.
+  const stopConvId = stoppable && conv ? conv.id : null
+  useEffect(() => {
+    if (!stopConvId) return
+    const onKey = (e: KeyboardEvent) => {
+      if (shouldStopOnEscape(e, document)) { e.preventDefault(); engine.stop(stopConvId) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [stopConvId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Animação de uma tarefa passando de um agente para o outro.
   const lastPhase = useRef('')
@@ -228,11 +258,18 @@ export default function App() {
     if (!conv) return
     const side = sideText(state!, conv, idx)
     const handoff = side.all ? { from: side.name, recent: side.recent, intro } : undefined
-    update((s) => mapPane(s, conv.id, idx, (p) => ({ ...p, ...patch, sessionId: undefined, sessionKey: undefined, handoff, ctx: undefined, introduced: false })))
+    const hid = uid()
+    update((s) => restartPane(s, conv.id, idx, patch, handoff, hid).state)
     engine.appMsg(conv.id, idx, [{ k: 'text', text: note(!!handoff, side.name) }])
-    if (handoff) api.makeSummary(side.all.slice(-6000)).then((summary) => {
-      if (summary) update((s) => mapPane(s, conv.id, idx, (p) => (p.handoff ? { ...p, handoff: { ...p.handoff, summary } } : p)))
-    })
+    // Resumo só com as CLIs que a conversa já usava, nesta máquina (E4 · T18); sem nenhuma, vão as últimas falas.
+    // POST-018: conta como chamada auxiliar da conversa, e uma resposta atrasada de uma troca anterior é descartada.
+    const helpers = helpersFor(state!, conv)
+    if (handoff && helpers.length) {
+      engine.countHelper(conv.id)
+      api.makeSummary(side.all.slice(-6000), helpers).then((summary) => {
+        if (summary) update((s) => withSideSummary(s, conv.id, idx, hid, summary))
+      })
+    }
   }
   const changeAgent = (idx: 0 | 1, agentId: string) => {
     const name = state!.agents.find((a) => a.id === agentId)?.name
@@ -275,6 +312,10 @@ export default function App() {
       case 'equipe': return setTarget('team')
       case 'a': return setTarget(0)
       case 'b': return setTarget(1)
+      case 'revisao':
+        if (teamRun) return toast('Espere a equipe terminar.')
+        update((s) => mapConv(s, conv.id, (c) => ({ ...c, autoReview: c.autoReview === false ? undefined : false })))
+        return toast(conv.autoReview === false ? t('Revisão automática ligada.') : t('Revisão automática desligada: você confere.'))
       case 'trocar':
         if (teamRun) return toast('Espere a equipe terminar.')
         update((s) => mapConv(s, conv.id, (c) => ({ ...c, coordinator: (1 - c.coordinator) as 0 | 1 })))
@@ -342,6 +383,27 @@ export default function App() {
   const narrow = width < NARROW
   const agentOf = (i: 0 | 1) => conv && state.agents.find((a) => a.id === conv.panes[i].agentId)
   const peerName = (i: 0 | 1) => (from?: string) => from ?? agentOf((1 - i) as 0 | 1)?.name ?? t('outro agente')
+  // Cartão da tarefa: confirmar, rodar ou configurar o teste do projeto desta conversa.
+  const taskActions: TaskActions | undefined = conv && {
+    hasCheck: !!profile?.checkAuthId && !!readCheckConfig(profile).config.command && !readCheckConfig(profile).problems.length,
+    canAutoCheck: !!profile && connection?.kind === 'local' && api.platform === 'win32',
+    running: engine.laterChecks, busy: !!teamRun,
+    onConfirm: (taskId, revision) => engine.confirm(conv.id, taskId, revision),
+    onRunCheck: (taskId, extend) => { engine.runTaskCheck(conv.id, taskId, extend) },
+    // Revalidação de POST-001: o teste de cada tarefa é o comando que ela exige (autorização desse comando); o comando
+    // que o projeto usa agora, se for outro, só entra por decisão registrada na tarefa.
+    checkFor: (task) => { const c = taskCheckAuth(task, profile); return { hasCheck: !!c.command && !!c.authId, adopt: c.other?.command } },
+    onAdopt: (taskId) => engine.adoptCheck(conv.id, taskId),
+    onReconcile: (taskId) => engine.reconcileTask(conv.id, taskId),
+    rechecking: engine.rechecking,
+    onConfigure: () => { if (profile) setProjDlg({ profile }) },
+    // Segunda opinião (E5 · T22): a coordenadora desta conversa, só com modo só leitura conferido pela matriz.
+    reviewer: coordRead?.key === readKey ? coordRead.access : undefined,
+    opinions: engine.opinions,
+    onOpinion: (taskId, extend) => engine.askOpinion(conv.id, taskId, extend),
+    // Mais uma rodada com os achados escolhidos (E5 · T21): o ciclo aparece no banner da Equipe, como uma tarefa.
+    onExtend: (taskId, chosen) => { engine.continueTask(conv.id, taskId, chosen) }
+  }
   const renderPane = (i: 0 | 1, style?: React.CSSProperties) => conv && (
     <ChatPane key={`${conv.id}-${i}`} idx={i} pane={conv.panes[i]} agent={agentOf(i)} agents={state.agents}
       detection={connection && detections[detectKey(connection.id, conv.panes[i].agentId)]}
@@ -350,13 +412,19 @@ export default function App() {
       showThinking={state.settings.showThinking} peerName={peerName(i)}
       onFocus={() => { setFocusSide(i); if (conv.target !== 'team' && conv.target !== i) setTarget(i) }}
       onAgent={(id) => changeAgent(i, id)} onBranch={conv.scratch ? undefined : () => (conv.panes[i].cwd ? leaveBranch(i) : useBranch(i))} onCompact={() => engine.send(conv.id, i, '/compact', { userText: '/compact' })} onAnswer={(msgId, part, allow) => engine.answer(conv.id, i, msgId, part, allow)}
-      onOpenSettings={() => setSettings('agentes')} onLogin={() => { const a = agentOf(i); if (connection && a) loginAgent(connection, a) }} onSwapRoles={() => command('trocar')} onTerminal={() => openInTerminal(i)} style={style} />
+      onOpenSettings={() => setSettings('agentes')} onLogin={() => { const a = agentOf(i); if (connection && a) loginAgent(connection, a) }} onSwapRoles={() => command('trocar')} onTerminal={() => openInTerminal(i)}
+      tasks={conv.tasks} taskActions={taskActions} style={style} />
   )
   const split = state.settings.split
   // Prévia em tela cheia (só com abas abertas) e painel nunca maior que o espaço que sobra para os chats.
   const full = !!conv && state.settings.previewFull && previewTabsOf(conv).length > 0
   const activityWidth = Math.min(state.settings.activityWidth, Math.max(240, width - (state.settings.sidebarOpen ? state.settings.sidebarWidth : 0) - 460))
-  const phases = ['Coordenando', 'Implementando', 'Testando', 'Revisando']
+  // Etapas da tarefa em andamento (E5): sem revisão automática não há coordenação nem revisão; na retomada depois da
+  // recarga, só a reconexão. A rodada máxima conta as rodadas a mais que a pessoa pediu.
+  const runTask = conv?.tasks ? [...conv.tasks].reverse().find((x) => x.state === 'running') : undefined
+  const soloRun = runTask ? runTask.mode === 'solo' || !!runTask.noReviewer : conv?.autoReview === false
+  const phases = teamRun?.phase === 'Reconectando' ? ['Reconectando'] : soloRun ? ['Implementando', 'Testando'] : ['Coordenando', 'Implementando', 'Testando', 'Revisando']
+  const maxRounds = runTask ? roundsAllowed(runTask) : profile?.maxRounds ?? 3
 
   return (
     <div className="app" key={lang}>
@@ -401,7 +469,7 @@ export default function App() {
           <div className="team-banner" role="status">
             <Users size={14} />
             <span className="steps">{phases.filter((p) => p !== 'Testando' || profile?.testCommand).map((p, i) => <span key={p}>{i > 0 && <ArrowRight size={11} style={{ margin: '0 4px', verticalAlign: -1 }} />}<span className={teamRun.phase === p ? 'on' : ''}>{t(p)}</span></span>)}</span>
-            {teamRun.round > 0 && <span className="muted">· {t('rodada {n} de {max}', { n: teamRun.round, max: profile?.maxRounds ?? 3 })}</span>}
+            {teamRun.round > 0 && <span className="muted">· {t('rodada {n} de {max}', { n: teamRun.round, max: maxRounds })}</span>}
             <span className="grow" />
             <button className="btn ghost" style={{ height: 26 }} onClick={() => engine.stop(conv.id)}><Square size={11} fill="currentColor" />{t('Cancelar equipe')}</button>
           </div>
@@ -441,7 +509,7 @@ export default function App() {
 
         {conv && (
           <Floating on={full} pos={state.settings.floatPos} title={conv.title} onPos={(p) => update((s) => ({ ...s, settings: { ...s.settings, floatPos: p } }))}>
-            <Composer ref={composer} state={state} conv={conv} connection={connection} profile={profile} busy={busy}
+            <Composer ref={composer} state={state} conv={conv} connection={connection} profile={profile} busy={busy} stoppable={stoppable}
               onSend={send} onStop={() => engine.stop(conv.id)} onTarget={setTarget} onPatch={patchPane} onCommand={command} onToast={toast} />
           </Floating>
         )}

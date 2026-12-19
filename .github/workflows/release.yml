@@ -1,5 +1,8 @@
-# Builds the Windows installer from source on every version tag (v*).
-# When the SignPath secrets exist, the installer is signed by SignPath Foundation before it is released.
+# Builds the Windows installer from source on every version tag (v*) and leaves a draft release for a human to publish.
+# Channels, by tag: vX.Y.Z is stable; vX.Y.Z-ensaio.N is the rehearsal channel (a pre-release, never "latest", so the
+# app's update feed never serves it). Stable needs signing: the app executable that updates install is signed before
+# it is packaged, then the installer; scripts/verify-release.ts checks both, and RELEASES against every package,
+# before anything is uploaded. Same Node as CI (.node-version).
 name: Release
 
 on:
@@ -16,26 +19,66 @@ jobs:
     runs-on: windows-latest
     env:
       SIGNING: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+      CHANNEL: ${{ contains(github.ref_name, '-') && 'ensaio' || 'estavel' }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .node-version
           cache: npm
+
+      - name: Stable channel requires signing
+        if: startsWith(github.ref, 'refs/tags/') && env.CHANNEL == 'estavel' && env.SIGNING != 'true'
+        run: |
+          echo "::error::Stable tag without signing configured. Use a vX.Y.Z-ensaio.N tag or set up SignPath."
+          exit 1
 
       - name: Install
         run: npm ci
 
-      - name: Check
+      - name: Check (same as CI)
         run: |
           npm run typecheck
           npm test
 
-      - name: Build installer
-        run: npx electron-vite build && npx electron-builder --win squirrel --publish never
+      - name: Build app folder
+        run: npx electron-vite build && npx electron-builder --win dir --publish never
 
-      - name: Upload unsigned installer
+      - name: Upload app executable for signing
+        if: env.SIGNING == 'true'
+        id: upload-exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: volitt-exe
+          path: dist/win-unpacked/Volitt.exe
+          if-no-files-found: error
+
+      - name: Sign app executable with SignPath
+        if: env.SIGNING == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: volitt
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: app-executable
+          github-artifact-id: ${{ steps.upload-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          # Each release is approved by hand on SignPath, so give it time.
+          wait-for-completion-timeout-in-seconds: 21600
+          output-artifact-directory: signed-exe
+
+      - name: Put signed executable in the app folder
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: Copy-Item signed-exe/Volitt.exe dist/win-unpacked/Volitt.exe -Force
+
+      - name: Build installer and update package from the app folder
+        run: npx electron-builder --win squirrel --prepackaged dist/win-unpacked --publish never
+
+      - name: Upload installer for signing
+        if: env.SIGNING == 'true'
         id: upload
         uses: actions/upload-artifact@v7
         with:
@@ -43,7 +86,7 @@ jobs:
           path: dist/squirrel-windows/Volitt-Setup-*.exe
           if-no-files-found: error
 
-      - name: Sign with SignPath
+      - name: Sign installer with SignPath
         if: env.SIGNING == 'true'
         uses: signpath/github-action-submit-signing-request@v3
         with:
@@ -54,22 +97,43 @@ jobs:
           artifact-configuration-slug: installer
           github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
           wait-for-completion: true
-          # Each release is approved by hand on SignPath, so give it time.
           wait-for-completion-timeout-in-seconds: 21600
           output-artifact-directory: signed
 
-      - name: Publish release
+      - name: Put signed installer in place
+        if: env.SIGNING == 'true'
+        shell: pwsh
+        run: Copy-Item signed/*.exe dist/squirrel-windows/ -Force
+
+      # Gate: what is verified here is exactly what gets uploaded below (same folder, same files).
+      - name: Verify release
+        shell: pwsh
+        run: |
+          $identity = if ($env:SIGNING -eq 'true') { @('--identidade', 'SignPath Foundation') } else { @() }
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { @('--tag', $env:GITHUB_REF_NAME) } else { @() }
+          node --import ./tests/support/register.mts scripts/verify-release.ts dist/squirrel-windows --canal $env:CHANNEL @identity @tag --json release-check.json
+
+      - name: Keep verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-check
+          path: release-check.json
+          if-no-files-found: ignore
+
+      - name: Publish draft release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
           draft: true
+          prerelease: ${{ env.CHANNEL == 'ensaio' }}
           generate_release_notes: true
           body: |
             Download `Volitt-Setup-*.exe` below and run it: installation is one click.
 
             Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See the [code signing policy](https://github.com/robertjuniu/volitt/blob/main/CODE_SIGNING_POLICY.md).
-          # Setup (signed when SignPath is set up) + the Squirrel package files used for updates.
+          # Setup + the Squirrel files used for updates, all from the verified folder.
           files: |
-            ${{ env.SIGNING == 'true' && 'signed/*.exe' || 'dist/squirrel-windows/Volitt-Setup-*.exe' }}
+            dist/squirrel-windows/Volitt-Setup-*.exe
             dist/squirrel-windows/*.nupkg
             dist/squirrel-windows/RELEASES

@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "id": "X1",
+  "class": "cross",
+  "expect": "change",
+  "title": "Configuração aninhada",
+  "objective": "`loadConfig({ ui: { theme: 'escuro' } })` perde `ui.lang`, e o mesmo acontece em `projectConfig`. Faça a configuração do usuário (e a do projeto) completar os padrões dentro de objetos aninhados, em qualquer nível. Listas continuam sendo substituídas inteiras, e nenhuma função pode alterar os objetos que recebe.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Objetos aninhados se completam em qualquer nível, no usuário e no projeto"
+    },
+    {
+      "id": "c2",
+      "text": "Listas são substituídas inteiras"
+    },
+    {
+      "id": "c3",
+      "text": "Nenhuma função altera os objetos recebidos"
+    }
+  ],
+  "rubric": "A junção fica num lugar só (src/merge.mjs), usada por config e profile; sem cópia profunda espalhada.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

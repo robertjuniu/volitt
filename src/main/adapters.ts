@@ -10,6 +10,28 @@ export const EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max',
 export const EFFORT_LABEL: Record<string, string> = { minimal: 'Mínimo', low: 'Baixo', medium: 'Médio', high: 'Alto', xhigh: 'Extra alto', max: 'Máximo', ultra: 'Ultra' }
 const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1)
 
+/** Códigos de terminal (cor, cursor, título) que algumas CLIs escrevem mesmo sem terminal. */
+const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[0-~]?/g
+export const stripAnsi = (s: string) => s.replace(ANSI, '')
+
+type ErrorEvent = Extract<AgentEvent, { t: 'error' }>
+/**
+ * Erro de uma CLI pronto para a tela e para o registro da tarefa: sem códigos de terminal, sem a mesma linha repetida
+ * e, nos casos conhecidos, com o que a pessoa pode fazer. Gemini numa pasta em que ele não confia: o Volitt explica
+ * como confiar e não pula a verificação (passar --skip-trust seria decidir pela pessoa).
+ */
+export function cliError(kind: AdapterKind, ev: ErrorEvent): ErrorEvent {
+  const seen = new Set<string>()
+  const lines = stripAnsi(ev.message).split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() && !seen.has(l) && seen.add(l))
+  const message = lines.join('\n') || t('A CLI informou um erro sem descrição.')
+  const untrusted = kind === 'gemini' ? lines.find((l) => /not running in a trusted (directory|folder)/i.test(l)) : undefined
+  if (untrusted) {
+    return { t: 'error', kind: 'trust', message: t('O Gemini CLI não confia nesta pasta e, sem essa confirmação, não roda pelo Volitt. Abra o Gemini uma vez nesta pasta (comando gemini, no terminal), confirme que confia nela e envie de novo. O Volitt não pula essa verificação por você.')
+      + '\n\n' + t('Mensagem do Gemini: {msg}', { msg: untrusted.trim() }) }
+  }
+  return { ...ev, message }
+}
+
 /** Nome legível com versão: claude-opus-5-5 → Opus 5.5, gpt-6.2-sol → GPT-6.2 Sol, opus → Opus 5.5. */
 export function modelLabel(id: string): string {
   if (!id) return 'Modelo padrão'

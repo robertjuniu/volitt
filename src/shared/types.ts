@@ -79,7 +79,7 @@ export type AgentEvent =
   | { t: 'tool'; id: string; title: string; detail?: string; status: 'running' | 'done' | 'error'; output?: string; images?: string[] }
   | { t: 'permission'; requestId: string; title: string; detail?: string }
   | { t: 'usage'; run?: RunUsage; windows?: UsageWindow[] }
-  | { t: 'error'; message: string; kind?: 'auth' | 'quota' | 'missing' | 'other' }
+  | { t: 'error'; message: string; kind?: 'auth' | 'quota' | 'missing' | 'deadline' | 'trust' | 'other' }
   | { t: 'log'; text: string }
   | { t: 'done'; ok: boolean; stopped?: boolean }
 
@@ -98,9 +98,32 @@ export interface RunRequest {
   attachments?: string[]
   /** Conversa sem pasta: cria a pasta própria dela antes de rodar. */
   ensureDir?: boolean
+  /** Tempo que ainda resta à tarefa (ms, E4 · T19): no fim, o executor cancela e encerra a execução. */
+  deadlineMs?: number
+  /** Mensagem da resposta na conversa (E5 · T23): a tela recarregada acha onde continuar mostrando a execução. */
+  msgId?: string
+  /** Tarefa da Equipe que fez a chamada, com papel e revisão (E5 · T23). */
+  task?: { id: string; role: 'plan' | 'writer' | 'review'; revision: number }
 }
 
-export interface RunResult { ok: boolean; stopped?: boolean; sessionId?: string; text: string; error?: string }
+export interface RunResult {
+  ok: boolean
+  stopped?: boolean
+  sessionId?: string
+  text: string
+  error?: string
+  /** Encerrada pelo prazo da tarefa (não pelo Parar). */
+  endedBy?: 'deadline'
+  /** SSH: o fim remoto não foi confirmado (a conexão caiu ou foi fechada sem o código de saída). Não reenviar sozinho. */
+  uncertain?: boolean
+  /** Tempo (ms) em que a execução esperou a pessoa responder a pedidos de permissão: fora do prazo da tarefa. */
+  waitMs?: number
+  /**
+   * Número do último evento enviado à tela (E5 · T23). A resposta do pedido pode chegar antes dos últimos eventos: a
+   * ponte espera até ver este número antes de devolver, para a mensagem não terminar sem o fim do texto.
+   */
+  lastSeq?: number
+}
 
 export interface Detection {
   agentId: string
@@ -119,11 +142,21 @@ export interface Detection {
 
 export interface CliCommand { name: string; description?: string; hint?: string }
 
-export interface CmdResult { code: number | null; stdout: string; stderr: string; timedOut: boolean; durationMs: number }
+export interface CmdResult {
+  code: number | null; stdout: string; stderr: string; timedOut: boolean; durationMs: number
+  /** Saída acima do teto de leitura: stdout/stderr trazem o fim, começando com "…"; aqui, o total lido de cada um. */
+  cut?: { stdout: number; stderr: number }
+}
 
 // ---------- Importação de outros apps ----------
 export type ImportSource = 'claude' | 'codex' | 'agy-app'
-export interface ImportConv { source: ImportSource; id: string; title: string; cwd: string; updatedAt: number; project?: string }
+/** origin: arquivo ou banco lido (só leitura), mostrado antes de importar. */
+export interface ImportConv { source: ImportSource; id: string; title: string; cwd: string; updatedAt: number; project?: string; origin?: string }
 export interface ImportProject { source: ImportSource; id: string; name: string; path: string }
 export interface ImportScan { projects: ImportProject[]; conversations: ImportConv[] }
 export interface ImportMsg { from: 'user' | 'agent'; text: string; ts: number }
+/**
+ * Resultado de ler uma conversa de outro app (E7 · T30). ok: formato reconhecido; parcial: reconhecido, com linhas
+ * ilegíveis que ficaram de fora (skipped); desconhecido: nada reconhecível (nada é importado); ausente: a origem sumiu.
+ */
+export interface ImportResult { msgs: ImportMsg[]; format: 'ok' | 'parcial' | 'desconhecido' | 'ausente'; skipped: number; origin: string | null }

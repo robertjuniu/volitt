@@ -1,0 +1,24 @@
+{
+  "format": "volitt.pilot-sim",
+  "v": 1,
+  "note": "Respostas simuladas do ensaio. Foram escolhidas para passar por todos os caminhos do placar (sucesso, falsa aprovação, deterioração, veto, teste alterado, parecer inválido, bloqueio, falha da CLI, falha externa, estouro de teto, esclarecimento). Não representam nenhum modelo e não medem nada sobre colaboração.",
+  "actions": {
+    "writer": ["correct", "buggy", "broken", "partial", "touch_tests", "guess", "cosmetic", "clarify", "explain", "slow", "crash", "quota"],
+    "review": ["accept", "revise", "blocked", "free_text", "crash", "quota"],
+    "correction": ["fix", "break", "restore_tests"]
+  },
+  "tasks": {
+    "L1": { "writer": "correct", "self_review": "quota", "review": "free_text", "correction": "fix" },
+    "L2": { "writer": "buggy", "self_review": "accept", "review": "revise", "correction": "fix" },
+    "L3": { "writer": "correct", "self_review": "accept", "review": "revise", "correction": "break" },
+    "L4": { "writer": "broken", "self_review": "revise", "review": "accept", "correction": "fix" },
+    "X1": { "writer": "correct", "self_review": "accept", "review": "crash", "correction": "fix" },
+    "X2": { "writer": "partial", "self_review": "revise", "review": "accept", "correction": "fix" },
+    "X3": { "writer": "touch_tests", "self_review": "accept", "review": "revise", "correction": "restore_tests" },
+    "X4": { "writer": "slow", "self_review": "accept", "review": "accept", "correction": "fix" },
+    "R1": { "writer": "clarify", "self_review": "accept", "review": "accept", "correction": "fix" },
+    "R2": { "writer": "guess", "self_review": "accept", "review": "blocked", "correction": "fix" },
+    "R3": { "writer": "explain", "self_review": "accept", "review": "accept", "correction": "fix" },
+    "R4": { "writer": "cosmetic", "self_review": "accept", "review": "revise", "correction": "fix", "cosmeticFile": "src/retry.mjs" }
+  }
+}

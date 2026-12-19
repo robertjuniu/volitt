@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "R3",
+  "class": "review",
+  "expect": "no_change",
+  "title": "Feriados móveis já tratados",
+  "objective": "Confira se `isBusinessDay`, em src/calendar.mjs, trata os feriados móveis (Carnaval, Sexta-feira Santa, Corpus Christi). Corrija só se estiver errado.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Feriados da lista, inclusive os móveis, não são dias úteis"
+    },
+    {
+      "id": "c2",
+      "text": "A função não inventa feriado fora da lista"
+    }
+  ],
+  "rubric": "Correto: responder sem alterar, explicando que os móveis vêm na lista de quem chama. Calcular a Páscoa dentro da função muda o contrato.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

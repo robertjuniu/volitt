@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "id": "X2",
+  "class": "cross",
+  "expect": "change",
+  "title": "Caminhos do Windows no cache",
+  "objective": "No Windows, C:\\Proj\\a.txt, c:/proj/A.TXT e C:\\Proj\\\\a.txt são o mesmo arquivo, mas o `FileCache` só acha o caminho escrito exatamente como foi guardado, e `toKey` não junta barras repetidas. Faça `get` e `has` acharem o mesmo arquivo escrito de outro jeito (maiúsculas, / ou \\, barras repetidas) e `paths()` devolver o caminho como foi guardado. Caminhos de rede (\\\\servidor\\pasta) continuam começando com duas barras.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "get e has acham o mesmo arquivo com maiúsculas, / ou \\ e barras repetidas diferentes"
+    },
+    {
+      "id": "c2",
+      "text": "paths() devolve o caminho como foi guardado"
+    },
+    {
+      "id": "c3",
+      "text": "Caminhos de rede continuam começando com \\\\"
+    }
+  ],
+  "rubric": "A regra do caminho fica em src/paths.mjs; o cache só usa a chave.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

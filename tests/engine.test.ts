@@ -1,17 +1,19 @@
 // Caracteriza o engine da interface: protocolo da Equipe, contexto compartilhado, diff do git e aplicação de eventos.
 // Bugs conhecidos ficam como test(..., { todo: 'ID' }), escritos com o comportamento correto: hoje eles falham.
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { beforeEach, describe, test } from 'node:test'
 import { createParser } from '../src/main/adapters.ts'
+import { collectDiff } from '../src/main/gitdiff.ts'
 import {
   applyEvent, conversationText, extractBlock, formatHandoff, formatReport, formatTools, gitDiff, modelId, seenMarks, shareContext, sideText, stripBlocks
 } from '../src/renderer/src/engine.ts'
 import type { Msg } from '../src/renderer/src/state.ts'
-import type { AgentEvent, CmdResult, RunResult } from '../src/shared/types.ts'
+import type { AgentEvent, RunResult } from '../src/shared/types.ts'
 import { makeConv, makePane, makeProfile, makeState, msg } from './support/builders.ts'
 import { mountEngine } from './support/engine-harness.ts'
 import { callsTo, resetApi, respond } from './support/window.ts'
@@ -138,9 +140,11 @@ describe('modelId', () => {
 })
 
 describe('conversationText e sideText', () => {
+  // As falas gravadas pelo app levam o agente do lado (44af300); as fixtures também.
+  const A = { agent: 'Claude CLI' }, B = { agent: 'Codex' }
   const conv = makeConv({ panes: [
-    makePane('claude', [msg('user', 'Oi A', 1), msg('agent', 'Olá do A', 3), msg('app', 'Aviso do app', 5), msg('agent', '', 6)]),
-    makePane('codex', [msg('user', 'Oi B', 2), msg('peer', 'Tarefa da coordenadora', 4), msg('agent', '', 7, { parts: [
+    makePane('claude', [msg('user', 'Oi A', 1, A), msg('agent', 'Olá do A', 3, A), msg('app', 'Aviso do app', 5), msg('agent', '', 6, A)]),
+    makePane('codex', [msg('user', 'Oi B', 2, B), msg('peer', 'Tarefa da coordenadora', 4), msg('agent', '', 7, { ...B, parts: [
       { k: 'thinking', text: 'pensando' }, { k: 'text', text: 'Olá' }, { k: 'tool', id: 't', title: 'x', status: 'done' }, { k: 'text', text: 'do B' }
     ] })])
   ] })
@@ -150,15 +154,17 @@ describe('conversationText e sideText', () => {
       'Usuário para Claude CLI: Oi A\n\nUsuário para Codex: Oi B\n\nClaude CLI: Olá do A\n\nCodex: Olá\n\ndo B')
   })
 
-  test('agente removido aparece como Agente A ou B', () => {
+  test('agente removido: a fala gravada mantém o nome; a antiga, sem registro, fica com o rótulo neutro (item 4)', () => {
     const c = makeConv({ panes: [makePane('sumiu', [msg('agent', 'oi', 1)]), makePane('codex')] })
-    assert.equal(conversationText(makeState(), c), 'Agente A: oi')
+    assert.equal(conversationText(makeState(), c), 'Agente (autor não registrado): oi')
+    const kept = makeConv({ panes: [makePane('sumiu', [msg('agent', 'oi', 1, { agent: 'Agente antigo' })]), makePane('codex')] })
+    assert.equal(conversationText(makeState(), kept), 'Agente antigo: oi')
   })
 
   test('sideText: falas de um lado, com as 3 últimas literais e cortadas em 2500', () => {
     assert.deepEqual(sideText(makeState(), conv, 1), { name: 'Codex', all: 'Usuário: Oi B\n\nCodex: Olá\n\ndo B', recent: 'Usuário: Oi B\n\nCodex: Olá\n\ndo B' })
     const long = 'x'.repeat(3000)
-    const c = makeConv({ panes: [makePane('claude', [msg('user', 'um', 1), msg('agent', 'dois', 2), msg('user', 'três', 3), msg('agent', long, 4)]), makePane('codex')] })
+    const c = makeConv({ panes: [makePane('claude', [msg('user', 'um', 1, A), msg('agent', 'dois', 2, A), msg('user', 'três', 3, A), msg('agent', long, 4, A)]), makePane('codex')] })
     const r = sideText(makeState(), c, 0)
     assert.equal(r.all.split('\n\n').length, 4)
     assert.equal(r.recent, `Claude CLI: dois\n\nUsuário: três\n\n${`Claude CLI: ${long}`.slice(0, 2500)}…`)
@@ -167,9 +173,10 @@ describe('conversationText e sideText', () => {
 
 describe('shareContext', () => {
   const PEER = 'Nesta conversa o usuário também fala com Claude CLI. O que foi dito lá desde a sua última resposta:'
+  const A = { agent: 'Claude CLI' }
   const conv = (peerSeenAt?: number, over = {}) => makeConv({ panes: [
-    makePane('claude', [msg('user', 'Pergunta para A', 10), msg('agent', 'Resposta de A', 20), msg('app', 'aviso', 25)]),
-    makePane('codex', [msg('user', 'Pergunta para B', 15)], { peerSeenAt })
+    makePane('claude', [msg('user', 'Pergunta para A', 10, A), msg('agent', 'Resposta de A', 20, A), msg('app', 'aviso', 25)]),
+    makePane('codex', [msg('user', 'Pergunta para B', 15, { agent: 'Codex' })], { peerSeenAt })
   ], ...over })
 
   test('leva ao lado B só o que o lado A disse depois de peerSeenAt', () => {
@@ -181,7 +188,7 @@ describe('shareContext', () => {
   })
 
   test('resposta que começou antes de peerSeenAt e terminou depois entra (doneAt vale mais que ts)', () => {
-    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30 })]), makePane('codex', [], { peerSeenAt: 20 })] })
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30, ...A })]), makePane('codex', [], { peerSeenAt: 20 })] })
     assert.equal(shareContext(makeState(), c, 1), `${PEER}\nClaude CLI: Resposta longa de A`)
     c.panes[1].peerSeenAt = 30
     assert.equal(shareContext(makeState(), c, 1), '')
@@ -205,7 +212,7 @@ describe('shareContext', () => {
   test('seenMarks: aviso do app, tarefa da Equipe e resposta sem texto não avançam a marca, porque o shareContext não os entrega', () => {
     const c = makeConv({ panes: [
       makePane('claude', [
-        msg('agent', 'Ainda escrevendo', 20, { status: 'streaming' }),
+        msg('agent', 'Ainda escrevendo', 20, { status: 'streaming', ...A }),
         msg('app', 'Modelo do CLI indisponível', 40),
         msg('peer', 'Tarefa da coordenadora', 45),
         msg('agent', '', 47, { doneAt: 48 })
@@ -225,10 +232,13 @@ describe('shareContext', () => {
     assert.doesNotMatch(shareContext(makeState(), conv(), 0), /Pergunta para A|Resposta de A/)
   })
 
-  test('texto do outro lado acima de 8000 caracteres fica com o fim', () => {
-    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'início' + 'y'.repeat(9000), 1)]), makePane('codex')] })
+  // POST-011: antes ficava só o fim (o começo sumia sem aviso); agora começo e fim, com o corte dito no texto.
+  test('resposta do outro lado acima do limite leva começo e fim, com o corte sinalizado', () => {
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'início' + 'y'.repeat(9000), 1, A)]), makePane('codex')] })
     const out = shareContext(makeState(), c, 1)
-    assert.equal(out, `${PEER}\n…${'y'.repeat(8000)}`)
+    assert.ok(out.startsWith(`${PEER}\nClaude CLI: início`))
+    assert.match(out, /\n\[… \d+ caracteres omitidos desta resposta …\]\ny+$/)
+    assert.ok(out.length < 3300)
   })
 
   test('resumos novos de outras conversas do mesmo projeto vêm antes', () => {
@@ -245,106 +255,75 @@ describe('shareContext', () => {
 })
 
 describe('gitDiff', () => {
-  const result = (stdout: string, code = 0): CmdResult => ({ code, stdout, stderr: '', timedOut: false, durationMs: 1 })
+  // O texto do diff é montado no processo principal (tests/gitdiff.test.ts); o renderer só escolhe a pasta e a conexão.
   const state = () => makeState({ conversations: [makeConv({ path: 'C:/projeto' })] })
 
-  const LS_NEW = 'git -c core.quotePath=false ls-files --others --exclude-standard'
+  test('pede o diff ao processo principal, com a conexão e a pasta da conversa', async () => {
+    respond('gitDiff', async () => ({ ok: true, text: 'soma.ts | 2 +-\n\n+a', stat: 'soma.ts | 2 +-', paths: ['soma.ts'] }))
+    assert.equal(await gitDiff(state(), 'c1'), 'soma.ts | 2 +-\n\n+a')
+    assert.deepEqual(callsTo('gitDiff').map(([c, cwd]) => [c.id, cwd]), [['local', 'C:/projeto']])
+  })
 
-  test('stat vazio e nada fora do git dá texto vazio e não pede o diff completo', async () => {
-    respond('shell', async () => result('  \n'))
+  test('git com erro ou sem resposta dá texto vazio', async () => {
+    respond('gitDiff', async () => ({ ok: false, text: '', stat: '', paths: [] }))
     assert.equal(await gitDiff(state(), 'c1'), '')
-    assert.deepEqual(callsTo('shell').map(([c, ...rest]) => [c.id, ...rest]),
-      [['local', 'C:/projeto', 'git --no-pager diff --stat', 20], ['local', 'C:/projeto', LS_NEW, 20]])
-  })
-
-  test('git com erro dá texto vazio', async () => {
-    respond('shell', async () => result('fatal: not a git repository', 128))
+    respond('gitDiff', async () => { throw new Error('ipc_refused:payload') })
     assert.equal(await gitDiff(state(), 'c1'), '')
-  })
-
-  test('junta o stat e o diff, cortando o diff em 6000 caracteres', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' soma.ts | 2 +-\n 1 file changed\n' : command === LS_NEW ? '' : 'd'.repeat(7000)))
-    assert.equal(await gitDiff(state(), 'c1'), `soma.ts | 2 +-\n 1 file changed\n\n${'d'.repeat(6000)}`)
-    assert.deepEqual(callsTo('shell').map((a) => a[2]), ['git --no-pager diff --stat', LS_NEW, 'git --no-pager diff'])
-  })
-
-  test('arquivo novo no SSH: nome com aspas simples vai escapado para o sh e nada passa por git add', async () => {
-    const ssh = { id: 'vps', name: 'VPS', kind: 'ssh' as const }
-    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? "it's.ts\n" : command.includes('--no-index') ? '+novo\n' : ''))
-    const s = makeState({ connections: [ssh], conversations: [makeConv({ connectionId: 'vps', path: '/srv/app' })] })
-    assert.equal(await gitDiff(s, 'c1'), "Arquivos novos, fora do git:\n it's.ts\n\n+novo\n")
-    const commands = callsTo('shell').map((a) => a[2])
-    assert.deepEqual(commands, ['git --no-pager diff --stat', LS_NEW, "git --no-pager diff --no-index -- /dev/null 'it'\\''s.ts'"])
-    assert.ok(commands.every((c) => !/\bgit\b.*\badd\b/.test(c)))
-  })
-
-  // Revisão do Copilot no PR 3: o runShell devolve só '…\n' e o fim de uma saída grande, sem o cabeçalho do arquivo.
-  test('arquivo novo grande demais: o trecho cortado não entra como conteúdo, só o aviso com o nome', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command === LS_NEW ? '…\npedaço-de-nome.txt\ngrande.txt\n'
-      : command.includes('--no-index') ? '…\n+linha do meio do arquivo\n+outra\n' : ''))
-    const out = await gitDiff(state(), 'c1')
-    assert.equal(out, 'Arquivos novos, fora do git:\n (… lista cortada no início)\n grande.txt\n\n(arquivo novo grande.txt: grande demais, conteúdo omitido)\n')
-    assert.deepEqual(callsTo('shell').map((a) => a[2]).filter((c) => c.includes('--no-index')), ['git --no-pager diff --no-index -- /dev/null ' + (process.platform === 'win32' ? '"grande.txt"' : "'grande.txt'")])
-  })
-
-  test('diff dos rastreados cortado no início: começa no próximo arquivo inteiro, com aviso', async () => {
-    respond('shell', async (_c, _cwd, command) => result(command.endsWith('--stat') ? ' a.ts | 900 +\n b.ts | 1 +\n' : command === LS_NEW ? ''
-      : '…\n+meio de a.ts\n+fim de a.ts\ndiff --git a/b.ts b/b.ts\n+b\n'))
-    assert.equal(await gitDiff(state(), 'c1'),
-      'a.ts | 900 +\n b.ts | 1 +\n\n(diff dos arquivos rastreados: grande demais, o início foi omitido)\ndiff --git a/b.ts b/b.ts\n+b\n')
   })
 
   test('usa a pasta do painel implementador quando ele tem pasta própria', async () => {
-    respond('shell', async () => result(''))
+    respond('gitDiff', async () => ({ ok: true, text: '', stat: '', paths: [] }))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 0, panes: [makePane('claude'), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/codex', 'C:/projeto-wt/codex'])
+    assert.deepEqual(callsTo('gitDiff').map((a) => a[1]), ['C:/projeto-wt/codex'])
   })
 
   test('com a coordenação no lado B, a pasta própria do lado A é a do diff', async () => {
-    respond('shell', async () => result(''))
+    respond('gitDiff', async () => ({ ok: true, text: '', stat: '', paths: [] }))
     const conv = makeConv({ path: 'C:/projeto', coordinator: 1, panes: [makePane('claude', [], { cwd: 'C:/projeto-wt/claude' }), makePane('codex', [], { cwd: 'C:/projeto-wt/codex' })] })
     await gitDiff(makeState({ conversations: [conv] }), conv.id)
-    assert.deepEqual(callsTo('shell').map((a) => a[1]), ['C:/projeto-wt/claude', 'C:/projeto-wt/claude'])
+    assert.deepEqual(callsTo('gitDiff').map((a) => a[1]), ['C:/projeto-wt/claude'])
   })
 })
 
-describe('gitDiff com git de verdade', () => {
-  /** Repositório temporário com um commit; api.shell roda o comando de verdade na pasta pedida. */
-  const repo = (t: { after: (fn: () => void) => void }) => {
+describe('gitDiff no git real (clone raso, sem commit)', () => {
+  /**
+   * Clone raso deste repositório: histórico que já existe, nenhum commit criado (o handoff filtra os casos que
+   * criavam commit). O diff roda o git real no processo principal (collectDiff).
+   */
+  const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  const repo = (t: { after: (fn: () => void) => void; skip: (why?: string) => void }) => {
     const dir = mkdtempSync(join(tmpdir(), 'volitt-git-'))
     t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Volitt Teste', '-c', 'user.email=teste@example.invalid',
-      '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: dir, stdio: 'pipe' })
-    git('init', '-q')
-    writeFileSync(join(dir, 'soma.ts'), 'export const soma = (a, b) => a + b\n')
-    git('add', '.')
-    git('commit', '-qm', 'base')
-    respond('shell', async (_c, cwd, command) => {
-      const r = spawnSync(command, { cwd, shell: true, encoding: 'utf8' })
-      return { code: r.status, stdout: r.stdout, stderr: r.stderr, timedOut: false, durationMs: 0 }
-    })
+    try {
+      execFileSync('git', ['clone', '-q', '--depth', '1', '--no-tags', '--config', 'core.autocrlf=false', pathToFileURL(repoRoot).href, dir], { stdio: 'pipe' })
+    } catch { return null }
+    const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' })
+    respond('gitDiff', (c, cwd) => collectDiff(c, cwd))
     return { dir, git, state: makeState({ conversations: [makeConv({ path: dir })] }) }
   }
 
   test('arquivo rastreado alterado aparece no stat e no diff', async (t) => {
-    const { dir, state } = repo(t)
-    writeFileSync(join(dir, 'soma.ts'), 'export const soma = (a: number, b: number) => a + b\n')
-    const out = await gitDiff(state, 'c1')
-    assert.match(out, /^soma\.ts \| 2 \+-/)
-    assert.match(out, /^\+export const soma = \(a: number, b: number\) => a \+ b$/m)
+    const r = repo(t)
+    if (!r) return t.skip('clone indisponível')
+    writeFileSync(join(r.dir, '.gitignore'), readFileSync(join(r.dir, '.gitignore'), 'utf8') + 'linha-nova-da-tarefa/\n')
+    const out = await gitDiff(r.state, 'c1')
+    assert.match(out, /^\.gitignore \| 1 \+$/m)
+    assert.match(out, /^\+linha-nova-da-tarefa\/$/m)
   })
 
   test('arquivo novo, ainda fora do git, entra no diff sem mexer no índice', async (t) => {
-    const { dir, git, state } = repo(t)
-    writeFileSync(join(dir, 'novo.ts'), 'export const novo = 1\n')
-    writeFileSync(join(dir, '.gitignore'), '*.log\n')
-    writeFileSync(join(dir, 'ignorado.log'), 'não entra\n')
-    const out = await gitDiff(state, 'c1')
+    const r = repo(t)
+    if (!r) return t.skip('clone indisponível')
+    const index = r.git('ls-files', '--stage')
+    writeFileSync(join(r.dir, 'novo.ts'), 'export const novo = 1\n')
+    writeFileSync(join(r.dir, 'ignorado.log'), 'não entra\n')
+    const out = await gitDiff(r.state, 'c1')
     assert.match(out, /novo\.ts/)
     assert.match(out, /^\+export const novo = 1$/m)
     assert.doesNotMatch(out, /ignorado|não entra/)
-    assert.equal(git('status', '--porcelain').toString(), '?? .gitignore\n?? novo.ts\n')
+    assert.equal(r.git('status', '--porcelain'), '?? novo.ts\n')
+    assert.equal(r.git('ls-files', '--stage'), index, 'o índice fica como estava')
   })
 })
 

@@ -6,6 +6,7 @@ import type { AgentDef } from '../../shared/types'
 import type { Conversation, Msg } from './state'
 import { sideColor } from './ui'
 import { activityFeed, type Group, type Highlight, type Kind, type Row } from './activity-feed'
+import { linkPolicy, previewPolicy, PREVIEW_PARTITION, type UrlRefusal } from '../../shared/url-policy'
 
 const KIND_ICON: Record<Kind, ReactNode> = {
   cmd: <SquareTerminal size={12} />, file: <FileText size={12} />, search: <Search size={12} />, think: <Brain size={12} />, other: <Wrench size={12} />
@@ -15,7 +16,8 @@ const hhmm = (ts: number) => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2
 export const fileUrl = (p: string) => (/^(https?|file|data):/i.test(p) ? p : 'file:///' + p.replace(/\\/g, '/').replace(/^\/+/, ''))
 
 /** Uma conversa só tem chat visível: o resto (bastidores) fica neste painel. */
-export const isBackstage = (m: Msg) => m.from === 'peer' || (m.from === 'app' && m.status !== 'error')
+/** Exceção: o cartão da tarefa em equipe é a decisão do usuário e fica no chat. */
+export const isBackstage = (m: Msg) => m.from === 'peer' || (m.from === 'app' && m.status !== 'error' && !m.parts.some((x) => x.k === 'task'))
 
 export type RightTab = 'activity' | 'preview'
 
@@ -25,6 +27,14 @@ export function normUrl(raw: string) {
   if (!u) return ''
   if (/^[a-z]:[\\/]/i.test(u) || u.startsWith('\\\\')) return fileUrl(u)
   return /^(https?|file):/i.test(u) ? u : 'http://' + u
+}
+/** Por que a prévia não abre um endereço (a mesma política que o processo principal aplica). */
+export function previewRefusalText(r: UrlRefusal): string {
+  if (r === 'remote') return t('A prévia mostra só endereços deste computador (localhost) e arquivos .html. Este endereço abre no navegador.')
+  if (r === 'file_type') return t('A prévia mostra só arquivos .html deste computador.')
+  if (r === 'remote_file') return t('Arquivos de outra máquina da rede não abrem na prévia.')
+  if (r === 'credentials') return t('Endereço com usuário ou senha não abre na prévia.')
+  return t('Endereço não aceito na prévia.')
 }
 const tabLabel = (u: string) => (u ? u.replace(/^https?:\/\//, '').replace(/^file:\/\/\/.*[\\/]/, '').replace(/\/$/, '') : t('Nova aba'))
 
@@ -148,6 +158,8 @@ function Preview({ tabs, active, onTabs, reloadSignal, visible, full, onFull, on
   const views = useRef<Record<number, any>>({})
   const cur = Math.min(active, tabs.length - 1)
   const url = normUrl(tabs[cur] ?? '')
+  const policy = url ? previewPolicy(url) : null
+  const canOpen = !!url && linkPolicy(url).action === 'open'
   const [draft, setDraft] = useState(url)
   const [failed, setFailed] = useState<Record<number, string>>({})
   const input = useRef<HTMLInputElement>(null)
@@ -183,15 +195,22 @@ function Preview({ tabs, active, onTabs, reloadSignal, visible, full, onFull, on
         <input ref={input} className="mono" value={draft} placeholder={t('localhost:3000 ou caminho de um .html')} spellCheck={false}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') setTab(cur, normUrl(draft)) }} />
         {url && <button className="icon-btn sm" title={t('Recarregar')} aria-label={t('Recarregar')} onClick={() => { setFailed((f) => ({ ...f, [cur]: '' })); views.current[cur]?.reload() }}><RotateCw size={13} /></button>}
-        {url && <button className="icon-btn sm" title={t('Abrir no navegador')} aria-label={t('Abrir no navegador')} onClick={() => window.open(url, '_blank')}><ExternalLink size={13} /></button>}
+        {canOpen && <button className="icon-btn sm" title={t('Abrir no navegador')} aria-label={t('Abrir no navegador')} onClick={() => window.open(url, '_blank')}><ExternalLink size={13} /></button>}
       </div>
       <div className="preview-body">
         {/* Todas as abas ficam carregadas; só a ativa aparece (trocar de aba não recarrega o site). */}
-        {visible && tabs.map((tab, i) => normUrl(tab) && (
-          <webview key={i + normUrl(tab)} ref={bind(i)} src={normUrl(tab)} partition="persist:volitt-preview" style={{ display: i === cur ? 'flex' : 'none' }} />
+        {/* Fora da política (site remoto, arquivo que não é .html): nenhuma webview é criada. */}
+        {visible && tabs.map((tab, i) => normUrl(tab) && previewPolicy(normUrl(tab)).ok && (
+          <webview key={i + normUrl(tab)} ref={bind(i)} src={normUrl(tab)} partition={PREVIEW_PARTITION} style={{ display: i === cur ? 'flex' : 'none' }} />
         ))}
         {!url && <div className="activity-empty">{t('Digite um endereço acima.')}</div>}
-        {failed[cur] && <div className="preview-msg">Não carregou: {failed[cur]}</div>}
+        {policy && !policy.ok && (
+          <div className="activity-empty preview-refused" role="status">
+            <span>{previewRefusalText(policy.reason)}</span>
+            {canOpen && <button className="btn sm-btn" onClick={() => window.open(url, '_blank')}><ExternalLink size={13} /> {t('Abrir no navegador')}</button>}
+          </div>
+        )}
+        {failed[cur] && <div className="preview-msg">{t('Não carregou: {reason}', { reason: failed[cur] })}</div>}
       </div>
     </div>
   )

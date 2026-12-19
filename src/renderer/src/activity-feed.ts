@@ -3,6 +3,7 @@
 import { t } from '../../shared/i18n'
 import type { AgentDef } from '../../shared/types'
 import type { Conversation, Msg } from './state'
+import { taskHeadline } from './task-view'
 
 export type Kind = 'cmd' | 'file' | 'search' | 'think' | 'other'
 export interface Row { id: string; ts: number; kind: Kind; label: string; detail?: string; ok?: boolean; running?: boolean; images?: string[] }
@@ -49,13 +50,15 @@ export function summarize(rows: Row[]) {
 }
 
 /** Grupos por resposta e cartões em destaque, em ordem de horário. */
-export function activityFeed(conv: Conversation, agents: AgentDef[]): Entry[] {
-  const name = (i: 0 | 1) => agents.find((a) => a.id === conv.panes[i].agentId)?.name ?? t('Agente {side}', { side: 'AB'[i] })
+export function activityFeed(conv: Conversation, _agents: AgentDef[]): Entry[] {
+  // Item 4: o nome é o gravado na fala. Fala antiga, sem autor gravado, mostra o rótulo neutro: o agente que ocupa o
+  // lado hoje pode não ser quem falou, e nada é inferido.
+  const unknown = t('Agente (autor não registrado)')
   const out: Entry[] = []
   conv.panes.forEach((pane, idx) => {
     const i = idx as 0 | 1
     for (const m of pane.messages) {
-      if (m.from === 'peer') out.push({ type: 'event', id: m.id, ts: m.ts, side: i, title: `${m.peer ?? name((1 - i) as 0 | 1)} → ${name(i)}`, detail: textOf(m) })
+      if (m.from === 'peer') out.push({ type: 'event', id: m.id, ts: m.ts, side: i, title: `${m.peer ?? unknown} → ${m.agent ?? unknown}`, detail: textOf(m) })
       else if (m.from === 'agent') {
         const rows: Row[] = []
         for (const [n, p] of m.parts.entries()) {
@@ -66,7 +69,7 @@ export function activityFeed(conv: Conversation, agents: AgentDef[]): Entry[] {
           }
           if (p.k === 'thinking' && p.text.trim()) rows.push({ id: `${m.id}-${n}`, ts: m.ts, kind: 'think', label: t('raciocínio'), detail: p.text.trim() })
         }
-        if (rows.length) out.push({ type: 'group', id: m.id, ts: m.ts, side: i, name: name(i), rows, summary: summarize(rows),
+        if (rows.length) out.push({ type: 'group', id: m.id, ts: m.ts, side: i, name: m.agent ?? unknown, rows, summary: summarize(rows),
           failed: rows.filter((r) => r.ok === false).length, running: m.status === 'streaming' })
       }
       else if (m.from === 'app' && m.status !== 'error') {
@@ -75,6 +78,12 @@ export function activityFeed(conv: Conversation, agents: AgentDef[]): Entry[] {
           if (p.k === 'summary') out.push({ type: 'event', id: `${m.id}-${n}`, ts: m.ts, ok: true, title: p.decision,
             detail: p.items.map((it) => `${it.label}\n${it.values.map((v) => `• ${v}`).join('\n')}`).join('\n\n') })
           if (p.k === 'check') out.push({ type: 'event', id: `${m.id}-${n}`, ts: m.ts, side: i, ok: p.ok, title: p.title, detail: p.output })
+          if (p.k === 'task') {
+            const task = conv.tasks?.find((x) => x.id === p.taskId)
+            const h = task ? taskHeadline(task) : null
+            out.push({ type: 'event', id: `${m.id}-${n}`, ts: m.ts, title: h ? `${t('Tarefa')} · ${h.title}` : t('Tarefa sem registro'),
+              ok: h?.tone === 'ok' ? true : h?.tone === 'bad' ? false : undefined, detail: task ? [task.goal, h?.lead].filter(Boolean).join('\n\n') : undefined })
+          }
         }
       }
     }

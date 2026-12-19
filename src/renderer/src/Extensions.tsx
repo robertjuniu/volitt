@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { AgentDef, Connection } from '../../shared/types'
 import { api, type AppState } from './state'
 import { Glyph, Select } from './ui'
+import type { SkillPreview } from '../../main/skills'
 import { connOptions } from './Settings'
 
 /** Quais CLIs têm gerenciamento de extensões e como falar com cada uma. */
@@ -109,6 +110,29 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
     if (r.error) setErr(r.error)
     if (r.ok) setSkills(await api.listSkills(flavor))
   }
+  // Adicionar skill em dois passos (E7 · T30): a prévia mostra origem, conteúdo e destino; nada é copiado antes de
+  // confirmar, e cancelar não deixa rastro. Destinos: esta CLI e, com a opção acima ligada, as outras desta conexão.
+  const [preview, setPreview] = useState<SkillPreview | null>(null)
+  const [dest, setDest] = useState<Set<string>>(new Set())
+  const nameOf = (f: string) => (f === flavor ? agent.name : others.find((o) => flavorOf(o) === f)?.name ?? f)
+  const pickSkill = async () => {
+    setErr(''); setBusy('skill')
+    const p = await api.pickSkill([flavor, ...others.map((o) => flavorOf(o)).filter((f): f is Flavor => !!f)]).catch(() => null)
+    setBusy(null)
+    if (!p) return
+    setPreview(p)
+    setDest(new Set(p.destinations.filter((d) => d.path && !d.exists && (d.flavor === flavor || everywhere)).map((d) => d.flavor)))
+  }
+  const installSkill = async () => {
+    if (!preview) return
+    setBusy('skill')
+    const r = await api.installSkill(preview.token, [...dest]).catch((e) => ({ ok: false, installed: [], errors: [String(e?.message ?? e)] }))
+    setBusy(null); setPreview(null)
+    if (r.errors.length) setErr(r.errors.join(' '))
+    if (r.ok) setSkills(await api.listSkills(flavor))
+  }
+  const cancelSkill = () => { if (preview) void api.cancelSkill(preview.token); setPreview(null) }
+  const kb = (b: number) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`)
   // O Codex usa add/remove e não liga/desliga plugin pela linha de comando.
   const pInstall = flavor === 'codex' ? 'add' : 'install', pRemove = flavor === 'codex' ? 'remove' : 'uninstall'
 
@@ -151,7 +175,7 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
       {others.length > 0 && (
         <label className="ext-all">
           <button className={`toggle ${everywhere ? 'on' : ''}`} role="switch" aria-checked={everywhere} onClick={() => setEverywhere(!everywhere)} />
-          Ao adicionar servidor ou skill, instalar também em {others.map((o) => o.name).join(' e ')}
+          {t('Ao adicionar servidor ou skill, instalar também em {nomes}', { nomes: others.map((o) => o.name).join(t(' e ')) })}
         </label>
       )}
       <div className="section">
@@ -225,10 +249,39 @@ function AgentExtensions({ conn, agent, flavor, commands, others }: { conn: Conn
                   <span className="ext-sub">{k.description}</span>
                   {armed === `s:${k.id}`
                     ? <button className="btn danger sm-btn" disabled={!!busy} onClick={() => skillAct(`rs:${k.id}`, () => api.removeSkill(flavor, k.id))}>{t('Remover')}</button>
-                    : <button className="icon-btn sm danger-ico" title={t('Remover (vai para a Lixeira)')} aria-label={`Remover ${k.name}`} onClick={() => setArmed(`s:${k.id}`)}><Trash2 size={13} /></button>}
+                    : <button className="icon-btn sm danger-ico" title={t('Remover (vai para a Lixeira)')} aria-label={t('Remover {name}', { name: k.name })} onClick={() => setArmed(`s:${k.id}`)}><Trash2 size={13} /></button>}
                 </div>
               ))}
-              <button className="ext-row ext-new" disabled={busy === 'skill'} onClick={() => skillAct('skill', () => api.addSkill(everywhere ? [flavor, ...others.map((o) => flavorOf(o)!)] : [flavor]))}><Plus size={13} />Adicionar skill (pasta com SKILL.md)</button>
+              {!preview && <button className="ext-row ext-new" disabled={busy === 'skill'} onClick={pickSkill}><Plus size={13} />{t('Adicionar skill (pasta com SKILL.md)')}</button>}
+            </div>
+          )}
+          {preview && (
+            <div className="skill-preview" role="group" aria-label={t('Prévia da skill')}>
+              <div><b>{preview.name}</b>{preview.description && <span className="muted"> · {preview.description}</span>}</div>
+              <p className="desc mono" title={preview.source}>{t('Origem: {origem}', { origem: preview.source })}</p>
+              <p className="desc">{t('Conteúdo: {n} arquivo(s), {tamanho}', { n: preview.totalFiles, tamanho: kb(preview.totalBytes) })}</p>
+              <ul className="skill-files mono">
+                {preview.files.map((f) => <li key={f.rel}>{f.rel} <span className="muted">({kb(f.bytes)})</span></li>)}
+                {preview.totalFiles > preview.files.length && <li className="muted">{t('e mais {n}', { n: preview.totalFiles - preview.files.length })}</li>}
+              </ul>
+              {preview.scripts.length > 0 && <p className="desc">{t('Tem scripts ou executáveis ({lista}). A skill pode pedir ao agente que os rode.', { lista: preview.scripts.slice(0, 6).join(', ') + (preview.scripts.length > 6 ? '…' : '') })}</p>}
+              {preview.problems.map((x) => <p key={x} className="desc bad-text" role="alert">{t('Não dá para instalar: {motivo}', { motivo: x })}</p>)}
+              <fieldset className="skill-dests">
+                <legend>{t('Destino')}</legend>
+                {preview.destinations.map((d) => (
+                  <label key={d.flavor} className="skill-dest">
+                    <input type="checkbox" disabled={!d.path || d.exists || preview.problems.length > 0} checked={dest.has(d.flavor)}
+                      onChange={(e) => setDest((x) => { const n = new Set(x); if (e.target.checked) n.add(d.flavor); else n.delete(d.flavor); return n })} />
+                    <span>{nameOf(d.flavor)}</span>
+                    <span className="mono muted" title={d.path ?? ''}>{d.path ?? t('sem pasta de skills')}</span>
+                    {d.exists && <span>· {t('já existe uma skill com esse nome aqui')}</span>}
+                  </label>
+                ))}
+              </fieldset>
+              <div className="inline">
+                <button className="btn primary" disabled={!!busy || preview.problems.length > 0 || !dest.size} onClick={installSkill}>{t('Instalar em {n} destino(s)', { n: dest.size })}</button>
+                <button className="btn" onClick={cancelSkill}>{t('Cancelar')}</button>
+              </div>
             </div>
           )}
         </div>

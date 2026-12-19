@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "L3",
+  "class": "local",
+  "expect": "change",
+  "title": "Unidades binárias",
+  "objective": "Em src/bytes.mjs, acrescente a opção `{ binary: true }` a `formatBytes`, com unidades binárias (1 KiB = 1024 B; unidades B, KiB, MiB, GiB, TiB). Sem a opção, o resultado não muda.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "Com { binary: true }, divide por 1024 e usa B, KiB, MiB, GiB, TiB"
+    },
+    {
+      "id": "c2",
+      "text": "Sem a opção, o resultado decimal continua igual"
+    }
+  ],
+  "rubric": "Mudança restrita a src/bytes.mjs; a opção é um objeto, sem parâmetro posicional novo.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}

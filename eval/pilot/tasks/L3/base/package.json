@@ -1,0 +1,8 @@
+{
+  "name": "pilot-l3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/public.test.mjs"
+  }
+}

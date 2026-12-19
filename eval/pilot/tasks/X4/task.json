@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "X4",
+  "class": "cross",
+  "expect": "change",
+  "title": "Singular e plural",
+  "objective": "Com n = 1 aparece \"1 itens\" e \"1 items\". Dê forma de singular às mensagens com {n}, nos dois idiomas: n = 1 usa o singular (1 item, 1 arquivo; 1 item, 1 file); qualquer outro valor, o plural (0 itens, 2 itens; 0 items, 2 items). Mensagens sem {n} e o resto do comportamento de `t` não mudam.",
+  "criteria": [
+    {
+      "id": "c1",
+      "text": "n = 1 usa o singular nos dois idiomas; os demais valores, o plural"
+    },
+    {
+      "id": "c2",
+      "text": "Mensagens sem {n}, a volta ao português e as outras variáveis não mudam"
+    }
+  ],
+  "rubric": "As formas ficam nas mensagens (src/messages.mjs) e a escolha em src/i18n.mjs.",
+  "check": {
+    "command": "node --test test/public.test.mjs",
+    "timeoutSec": 60
+  },
+  "oracle": {
+    "goal": "oracle/goal.test.mjs",
+    "guard": "oracle/guard.test.mjs"
+  },
+  "origin": "Sintética, escrita para o ensaio do instrumento (licença MIT do repositório). Curadoria: Claude, o mesmo autor do executor; falta a curadoria independente.",
+  "scope": {
+    "allow": [
+      "src/"
+    ],
+    "forbid": [
+      "test/",
+      "package.json"
+    ]
+  }
+}
