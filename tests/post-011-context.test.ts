@@ -49,7 +49,9 @@ describe('POST-011: o que é marcado como entregue chega ao destinatário', () =
   })
 
   test('muitas falas do outro lado: as da pessoa entram todas; respostas antigas que não cabem viram aviso com o tamanho', () => {
-    const many = [msg('user', REQ, 1), ...Array.from({ length: 6 }, (_, i) => msg('agent', `R${i} ` + 'z'.repeat(2400), 2 + i)), msg('user', 'Segundo requisito: sem dependências.', 20)]
+    // As falas gravadas pelo app levam o agente do lado (44af300); a fixture também.
+    const A = { agent: 'Claude CLI' }
+    const many = [msg('user', REQ, 1, A), ...Array.from({ length: 6 }, (_, i) => msg('agent', `R${i} ` + 'z'.repeat(2400), 2 + i, A)), msg('user', 'Segundo requisito: sem dependências.', 20, A)]
     const c = makeConv({ panes: [makePane('claude', many), makePane('codex')] })
     const out = shareContext(makeState(), c, 1)
     assert.ok(out.includes(REQ) && out.includes('Segundo requisito: sem dependências.'))

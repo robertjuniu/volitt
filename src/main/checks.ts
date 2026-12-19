@@ -320,12 +320,19 @@ export interface RunCheckRequest {
   deadlineAt?: number
   /** Comando que a tarefa exige (revalidação de POST-001): autorização de outro comando é recusada. */
   command?: string
+  /**
+   * REV-003: limite individual do teste congelado na tarefa (s). Só encurta o da autorização: um ajuste posterior do
+   * perfil (por exemplo de 5 s para 600 s) não alonga o teste de uma tarefa que começou com 5 s.
+   */
+  timeoutSec?: number
 }
 const notRun = (reason: CheckReason, detail?: string, extra: Partial<CheckRunResult> = {}): CheckRunResult => ({ status: 'not_run', reason, detail, ...extra })
 
 /** Roda o teste autorizado na pasta pedida, depois de conferir plataforma, autorização, destino e script. */
 export async function runAuthorizedCheck(store: CheckAuthStore, req: RunCheckRequest, o: {
   platform?: string; onKill?: (kill: () => void) => void; listWorktrees?: (root: string) => Promise<string[]>
+  /** Relógio (os testes usam um sintético). */
+  now?: () => number
   /** Digest atual do candidato na pasta (null: não deu para capturar). */
   bind?: () => Promise<string | null>
 } = {}): Promise<CheckRunResult> {
@@ -337,7 +344,9 @@ export async function runAuthorizedCheck(store: CheckAuthStore, req: RunCheckReq
   if (end !== undefined && Date.now() >= end) return late()
   const auth = typeof req?.authId === 'string' ? store.get(req.authId) : undefined
   if (!auth) return notRun('not_authorized')
-  const base = { command: auth.command, timeoutSec: auth.timeoutSec }
+  // REV-003: o limite que vale é o menor entre o autorizado e o congelado na tarefa (o pedido nunca alonga).
+  const asked = typeof req.timeoutSec === 'number' && Number.isInteger(req.timeoutSec) && req.timeoutSec >= CHECK_LIMITS.timeoutMin ? req.timeoutSec : undefined
+  const base = { command: auth.command, timeoutSec: asked !== undefined ? Math.min(asked, auth.timeoutSec) : auth.timeoutSec }
   if (typeof req.command === 'string' && req.command.trim() && req.command.trim() !== auth.command) return notRun('not_authorized', 'a autorização é de outro comando', base)
   const cwd = typeof req.cwd === 'string' ? await allowedDestination(req.cwd, auth.root, o.listWorktrees) : null
   if (!cwd) return notRun('destination', auth.root, { ...base, cwd: req.cwd })
@@ -356,16 +365,21 @@ export async function runAuthorizedCheck(store: CheckAuthStore, req: RunCheckReq
   let killed = false
   // POST-004: o saldo é recalculado aqui, depois das esperas (destino, script e leitura do candidato) e logo antes de
   // começar o processo. Sem saldo, nenhum processo começa. Com saldo, o prazo é o menor entre o do teste e o que falta.
-  const own = auth.timeoutSec * 1000
+  const own = base.timeoutSec * 1000
   const left = end !== undefined ? end - Date.now() : undefined
   if (left !== undefined && left <= 0) return late({ ...base, cwd })
   const limit = left !== undefined && left < own ? Math.ceil(left) : own
   const r = await runShell(LOCAL, cwd, auth.command, limit, undefined, false, (kill) => o.onKill?.(() => { killed = true; kill() }))
+  // Revalidação (item 6): hora em que o verificador terminou, antes da leitura posterior do candidato no Git.
+  const endedAt = (o.now ?? Date.now)()
   const output = (r.stdout + (r.stderr ? `\n--- stderr ---\n${r.stderr}` : '')).trim().slice(-4000)
   const status = killed ? 'cancelled' : r.timedOut ? 'timed_out' : r.code === 0 ? 'passed' : 'failed'
-  const done = { exitCode: r.code, timedOut: r.timedOut, durationMs: r.durationMs, output, ...base, cwd, scope, ...(r.timedOut && !killed && limit < own ? { deadline: true } : {}) }
+  const done = { exitCode: r.code, timedOut: r.timedOut, durationMs: r.durationMs, output, endedAt, ...base, cwd, scope, ...(r.timedOut && !killed && limit < own ? { deadline: true } : {}) }
   if (!expect || !o.bind) return { status, ...done }
   const after = await o.bind()
+  // 4ª rodada: o Parar chegou durante a conferência do Git, depois de o processo terminar. A parada vale até o registro
+  // final: o resultado volta sem valor de teste (nem verde nem veto), para nunca liberar confirmação.
+  if (killed && status !== 'cancelled') return { status: 'unknown', reason: 'error', detail: 'Parado durante a conferência do Git; o resultado não vale como teste.', ...done }
   if (after === expect) return { status, ...done, candidate: expect }
   // A pasta mudou durante o teste (o próprio teste ou outra coisa): falha continua falha; sucesso não vale para o candidato.
   return status === 'passed' ? { status: 'unknown', reason: 'candidate_changed', detail: 'a pasta mudou durante o teste', ...done }

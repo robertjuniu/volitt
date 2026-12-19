@@ -140,9 +140,11 @@ describe('modelId', () => {
 })
 
 describe('conversationText e sideText', () => {
+  // As falas gravadas pelo app levam o agente do lado (44af300); as fixtures também.
+  const A = { agent: 'Claude CLI' }, B = { agent: 'Codex' }
   const conv = makeConv({ panes: [
-    makePane('claude', [msg('user', 'Oi A', 1), msg('agent', 'Olá do A', 3), msg('app', 'Aviso do app', 5), msg('agent', '', 6)]),
-    makePane('codex', [msg('user', 'Oi B', 2), msg('peer', 'Tarefa da coordenadora', 4), msg('agent', '', 7, { parts: [
+    makePane('claude', [msg('user', 'Oi A', 1, A), msg('agent', 'Olá do A', 3, A), msg('app', 'Aviso do app', 5), msg('agent', '', 6, A)]),
+    makePane('codex', [msg('user', 'Oi B', 2, B), msg('peer', 'Tarefa da coordenadora', 4), msg('agent', '', 7, { ...B, parts: [
       { k: 'thinking', text: 'pensando' }, { k: 'text', text: 'Olá' }, { k: 'tool', id: 't', title: 'x', status: 'done' }, { k: 'text', text: 'do B' }
     ] })])
   ] })
@@ -152,15 +154,17 @@ describe('conversationText e sideText', () => {
       'Usuário para Claude CLI: Oi A\n\nUsuário para Codex: Oi B\n\nClaude CLI: Olá do A\n\nCodex: Olá\n\ndo B')
   })
 
-  test('agente removido aparece como Agente A ou B', () => {
+  test('agente removido: a fala gravada mantém o nome; a antiga, sem registro, fica com o rótulo neutro (item 4)', () => {
     const c = makeConv({ panes: [makePane('sumiu', [msg('agent', 'oi', 1)]), makePane('codex')] })
-    assert.equal(conversationText(makeState(), c), 'Agente A: oi')
+    assert.equal(conversationText(makeState(), c), 'Agente (autor não registrado): oi')
+    const kept = makeConv({ panes: [makePane('sumiu', [msg('agent', 'oi', 1, { agent: 'Agente antigo' })]), makePane('codex')] })
+    assert.equal(conversationText(makeState(), kept), 'Agente antigo: oi')
   })
 
   test('sideText: falas de um lado, com as 3 últimas literais e cortadas em 2500', () => {
     assert.deepEqual(sideText(makeState(), conv, 1), { name: 'Codex', all: 'Usuário: Oi B\n\nCodex: Olá\n\ndo B', recent: 'Usuário: Oi B\n\nCodex: Olá\n\ndo B' })
     const long = 'x'.repeat(3000)
-    const c = makeConv({ panes: [makePane('claude', [msg('user', 'um', 1), msg('agent', 'dois', 2), msg('user', 'três', 3), msg('agent', long, 4)]), makePane('codex')] })
+    const c = makeConv({ panes: [makePane('claude', [msg('user', 'um', 1, A), msg('agent', 'dois', 2, A), msg('user', 'três', 3, A), msg('agent', long, 4, A)]), makePane('codex')] })
     const r = sideText(makeState(), c, 0)
     assert.equal(r.all.split('\n\n').length, 4)
     assert.equal(r.recent, `Claude CLI: dois\n\nUsuário: três\n\n${`Claude CLI: ${long}`.slice(0, 2500)}…`)
@@ -169,9 +173,10 @@ describe('conversationText e sideText', () => {
 
 describe('shareContext', () => {
   const PEER = 'Nesta conversa o usuário também fala com Claude CLI. O que foi dito lá desde a sua última resposta:'
+  const A = { agent: 'Claude CLI' }
   const conv = (peerSeenAt?: number, over = {}) => makeConv({ panes: [
-    makePane('claude', [msg('user', 'Pergunta para A', 10), msg('agent', 'Resposta de A', 20), msg('app', 'aviso', 25)]),
-    makePane('codex', [msg('user', 'Pergunta para B', 15)], { peerSeenAt })
+    makePane('claude', [msg('user', 'Pergunta para A', 10, A), msg('agent', 'Resposta de A', 20, A), msg('app', 'aviso', 25)]),
+    makePane('codex', [msg('user', 'Pergunta para B', 15, { agent: 'Codex' })], { peerSeenAt })
   ], ...over })
 
   test('leva ao lado B só o que o lado A disse depois de peerSeenAt', () => {
@@ -183,7 +188,7 @@ describe('shareContext', () => {
   })
 
   test('resposta que começou antes de peerSeenAt e terminou depois entra (doneAt vale mais que ts)', () => {
-    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30 })]), makePane('codex', [], { peerSeenAt: 20 })] })
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'Resposta longa de A', 10, { doneAt: 30, ...A })]), makePane('codex', [], { peerSeenAt: 20 })] })
     assert.equal(shareContext(makeState(), c, 1), `${PEER}\nClaude CLI: Resposta longa de A`)
     c.panes[1].peerSeenAt = 30
     assert.equal(shareContext(makeState(), c, 1), '')
@@ -207,7 +212,7 @@ describe('shareContext', () => {
   test('seenMarks: aviso do app, tarefa da Equipe e resposta sem texto não avançam a marca, porque o shareContext não os entrega', () => {
     const c = makeConv({ panes: [
       makePane('claude', [
-        msg('agent', 'Ainda escrevendo', 20, { status: 'streaming' }),
+        msg('agent', 'Ainda escrevendo', 20, { status: 'streaming', ...A }),
         msg('app', 'Modelo do CLI indisponível', 40),
         msg('peer', 'Tarefa da coordenadora', 45),
         msg('agent', '', 47, { doneAt: 48 })
@@ -229,7 +234,7 @@ describe('shareContext', () => {
 
   // POST-011: antes ficava só o fim (o começo sumia sem aviso); agora começo e fim, com o corte dito no texto.
   test('resposta do outro lado acima do limite leva começo e fim, com o corte sinalizado', () => {
-    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'início' + 'y'.repeat(9000), 1)]), makePane('codex')] })
+    const c = makeConv({ panes: [makePane('claude', [msg('agent', 'início' + 'y'.repeat(9000), 1, A)]), makePane('codex')] })
     const out = shareContext(makeState(), c, 1)
     assert.ok(out.startsWith(`${PEER}\nClaude CLI: início`))
     assert.match(out, /\n\[… \d+ caracteres omitidos desta resposta …\]\ny+$/)

@@ -47,6 +47,8 @@ export type TaskEventBody =
   | { type: 'candidate'; revision: number; candidate: CandidateSummary }
   /** Teste rodado depois da entrega, a pedido da pessoa, na mesma revisão. */
   | { type: 'later_check'; revision: number; check: CheckRecord }
+  /** REV-006: o teste pedido pela pessoa começou (tentativa); o resultado, quando vier, entra por later_check. */
+  | { type: 'check_started'; revision: number; attempt: string; criterion?: number }
   /** Segunda opinião pedida pela pessoa (E5 · T22). */
   | { type: 'opinion'; revision: number; review: ReviewRecord; afterReview?: string | null; after?: CandidateSummary }
   /** Mais uma rodada pedida pela pessoa sobre os achados que ela escolheu (E5 · T21). */
@@ -91,7 +93,7 @@ export type EventProblem =
   | 'refused'        // a regra do contrato não aceita agora (ex.: confirmar com veto)
 
 export const TASK_EVENT_TYPES: readonly TaskEventType[] = ['start', 'plan', 'base', 'call', 'round', 'delivered', 'check', 'review', 'decide', 'halt',
-  'confirm', 'candidate', 'later_check', 'opinion', 'extend', 'grant', 'criterion', 'bind', 'binding_drift', 'superseded', 'interrupted', 'controller_lost']
+  'confirm', 'candidate', 'later_check', 'check_started', 'opinion', 'extend', 'grant', 'criterion', 'bind', 'binding_drift', 'superseded', 'interrupted', 'controller_lost']
 const KNOWN = new Set<string>(TASK_EVENT_TYPES)
 /** Fatos do ciclo automático: só valem com a tarefa em andamento. */
 const LOOP = new Set<string>(['plan', 'base', 'round', 'delivered', 'check', 'review', 'decide', 'halt'])
@@ -102,6 +104,13 @@ export interface Applied { task: TeamTask | undefined; ok: boolean; problem?: Ev
 
 /** Tarefa solo ou sem revisora autônoma: a rodada fecha sem parecer automático. */
 const withoutReviewer = (t: Pick<TeamTask, 'mode' | 'noReviewer'>) => t.mode === 'solo' || !!t.noReviewer
+
+/** REV-001: o teste foi pedido antes da última troca do teste exigido feita nesta revisão. */
+const staleCriterion = (t: Pick<TeamTask, 'revision' | 'criterionChanges'>, c: CheckRecord) => {
+  const changes = t.criterionChanges ?? []
+  const last = changes.at(-1)
+  return !!last && last.revision === t.revision && c.criterion !== changes.length
+}
 
 /** Aplica um evento à tarefa. Recusa devolve a tarefa como estava e o motivo; nada é aplicado pela metade. */
 export function applyTaskEvent(t: TeamTask | undefined, ev: TaskEvent): Applied {
@@ -191,7 +200,36 @@ function transition(t: TeamTask, ev: TaskEvent): TeamTask | EventProblem {
       if (ev.revision !== t.revision || ev.check.revision !== t.revision) return 'stale_revision'
       // O teste pelo cartão é sempre o que a tarefa exige (revalidação de POST-001): recibo de outro comando não entra.
       if (t.config.command && ev.check.command !== undefined && ev.check.command !== t.config.command) return 'refused'
-      return checkable(t) ? withLaterCheck(t, ev.check) : 'refused'
+      // REV-001: recibo pedido antes de uma troca do teste exigido nesta revisão não entra (A → B → A pede outra
+      // execução), e o teste precisa ser da versão para a qual a tarefa aponta agora (concordância de candidato).
+      // Um resultado desconhecido não é prova: ele pode fechar a tentativa registrada mesmo depois de uma troca do teste.
+      // 4ª rodada: o recibo obsoleto da própria tentativa pendente (de antes da troca do teste ou de outra versão da pasta)
+      // é consumido: a pendência fecha, o recibo fica no histórico e nada muda no teste vigente nem na confirmação. Uma
+      // segunda aplicação do mesmo recibo é recusada (já está no histórico): idempotente.
+      if ((staleCriterion(t, ev.check) && ev.check.status !== 'unknown') || (t.candidate?.ok && ev.check.candidate !== undefined && ev.check.candidate !== t.candidate.digest)) {
+        if (t.pendingCheck && ev.check.attempt === t.pendingCheck.attempt) return { ...t, pendingCheck: undefined, supersededChecks: [...(t.supersededChecks ?? []), ev.check], updatedAt: at }
+        // Rodada final: recibo recuperado do teste do ciclo (sem pedido pendente) de uma versão anterior da pasta. Fica uma
+        // vez no histórico, como evidência anterior; nunca como teste desta versão. De novo: recusado.
+        const known = (c: CheckRecord | undefined) => !!c && c.attempt === ev.check.attempt
+        if (!t.pendingCheck && ev.check.attempt && !known(t.check) && !(t.supersededChecks ?? []).some(known) && !t.rounds.some((r) => known(r.check))) {
+          return { ...t, supersededChecks: [...(t.supersededChecks ?? []), ev.check], updatedAt: at }
+        }
+        return 'refused'
+      }
+      // Revalidação: com um pedido registrado, só o resultado dessa tentativa entra (prova antiga nunca vai para um pedido
+      // mais novo, nem depois de trocar e restaurar o teste exigido).
+      if (t.pendingCheck && ev.check.attempt !== undefined && ev.check.attempt !== t.pendingCheck.attempt) return 'refused'
+      if (!checkable(t)) return 'refused'
+      {
+        // REV-006: o resultado fecha a tentativa registrada.
+        const done = withLaterCheck(t, ev.check)
+        return t.pendingCheck ? { ...done, pendingCheck: undefined } : done
+      }
+    case 'check_started':
+      if (ev.revision !== t.revision) return 'stale_revision'
+      if (typeof ev.attempt !== 'string' || !ev.attempt) return 'refused'
+      if (ev.criterion !== undefined && (!Number.isInteger(ev.criterion) || ev.criterion !== (t.criterionChanges?.length ?? 0))) return 'refused'
+      return checkable(t) ? { ...t, pendingCheck: { attempt: ev.attempt, revision: ev.revision, at, criterion: t.criterionChanges?.length ?? 0 }, updatedAt: at } : 'refused'
     case 'opinion': {
       if (ev.revision !== t.revision) return 'stale_revision'
       const r = withOpinion(t, ev.review, ev.afterReview, at, ev.after)

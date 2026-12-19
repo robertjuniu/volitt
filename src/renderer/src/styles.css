@@ -222,6 +222,8 @@ button { cursor: pointer; border: 0; background: none; padding: 0; }
 .msg.agent { font-size: calc(var(--fs) + .5px); }
 .meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity var(--t); }
 .msg:hover .meta, .msg:focus-within .meta { opacity: 1; }
+/* Autoria histórica no balão (gravada diferente da coluna, ou desconhecida): sempre legível, sem depender do hover. */
+.msg-author { margin-bottom: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .caret { display: inline-block; width: 7px; height: 15px; margin-left: 2px; vertical-align: -2px; border-radius: 2px; background: var(--side); animation: blink 1s steps(1) infinite; }
 .typing { display: inline-flex; gap: 4px; padding: 6px 0; }
 .typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--side); opacity: .3; animation: bounce 1.2s var(--ease) infinite; }

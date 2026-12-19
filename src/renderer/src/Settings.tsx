@@ -37,7 +37,7 @@ const TABS: { id: SettingsTab; label: string; icon: ReactNode }[] = [
 export function SettingsModal(p: Props) {
   return (
     <div className="scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) p.onClose() }}>
-      <div className="modal" role="dialog" aria-modal aria-label={t('Configurações')} onKeyDown={(e) => { if (e.key === 'Escape') p.onClose() }}>
+      <div className="modal" role="dialog" aria-modal aria-label={t('Configurações')} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); p.onClose() } }}>
         <nav className="modal-nav">
           <h2>{t('Configurações')}</h2>
           {TABS.map((tab) => <button key={tab.id} className={`nav-item ${p.tab === tab.id ? 'on' : ''}`} onClick={() => p.setTab(tab.id)}>{tab.icon}{t(tab.label)}</button>)}

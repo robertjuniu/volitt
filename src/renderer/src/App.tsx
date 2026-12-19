@@ -6,7 +6,7 @@ import { Activity, fileUrl, normUrl } from './Activity'
 import { Floating } from './Floating'
 import { ChatPane } from './ChatPane'
 import { Composer, type ComposerHandle } from './Composer'
-import { helpersFor, paneKey, sessionKey, sideText, useEngine } from './engine'
+import { checkRunning, shouldStopOnEscape, helpersFor, paneKey, sessionKey, sideText, useEngine } from './engine'
 import { Home, type StartOpts } from './Home'
 import { ProjectDialog } from './Project'
 import { readCheckConfig, roundsAllowed, taskCheckAuth } from '../../shared/acceptance'
@@ -169,6 +169,19 @@ export default function App() {
   const teamRun = conv ? engine.team[conv.id] : undefined
   const paneBusy = (i: 0 | 1) => !!(conv && engine.runtime[paneKey(conv.id, i)]?.runId)
   const busy = !!conv && (!!teamRun || (conv.target === 'team' ? paneBusy(0) || paneBusy(1) : paneBusy(conv.target)))
+  // Teste do projeto pedido no cartão ou recuperado depois da recarga: o Parar e o Esc alcançam o processo dele.
+  const stoppable = !!conv && checkRunning(conv, engine.laterChecks)
+  // 4ª rodada: com o teste rodando, o Esc para mesmo com o foco fora do Composer (por exemplo, logo depois de clicar em
+  // "Rodar teste" no cartão). Não age se outro elemento já tratou o Esc (Composer, diálogo, menu) nem com diálogo aberto.
+  const stopConvId = stoppable && conv ? conv.id : null
+  useEffect(() => {
+    if (!stopConvId) return
+    const onKey = (e: KeyboardEvent) => {
+      if (shouldStopOnEscape(e, document)) { e.preventDefault(); engine.stop(stopConvId) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [stopConvId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Animação de uma tarefa passando de um agente para o outro.
   const lastPhase = useRef('')
@@ -496,7 +509,7 @@ export default function App() {
 
         {conv && (
           <Floating on={full} pos={state.settings.floatPos} title={conv.title} onPos={(p) => update((s) => ({ ...s, settings: { ...s.settings, floatPos: p } }))}>
-            <Composer ref={composer} state={state} conv={conv} connection={connection} profile={profile} busy={busy}
+            <Composer ref={composer} state={state} conv={conv} connection={connection} profile={profile} busy={busy} stoppable={stoppable}
               onSend={send} onStop={() => engine.stop(conv.id)} onTarget={setTarget} onPatch={patchPane} onCommand={command} onToast={toast} />
           </Floating>
         )}

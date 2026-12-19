@@ -63,7 +63,8 @@ describe('POST-019: conclusão automática integral não é alcançada pela entr
     const fact = taskFacts(tk).find((f) => f.label === 'Critérios')
     assert.ok(fact, 'o cartão lista os critérios')
     assert.match(fact!.value, /1 de 4 conferido pelo app/)
-    assert.match(fact!.detail ?? '', /check · .*: o app roda o teste/)
+    // REV-004: a contagem e o texto vêm do teste observado (passou nesta versão), não só do comando configurado.
+    assert.match(fact!.detail ?? '', /check · .*: o app rodou o teste e ele passou nesta versão/)
     assert.match(fact!.detail ?? '', /c1 · soma certa: sua conferência/)
     assert.match(fact!.detail ?? '', /nesta versão, o app não conclui sozinho/)
     assert.equal(canConfirm(tk), true, 'a pessoa confere e confirma')

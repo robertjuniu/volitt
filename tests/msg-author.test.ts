@@ -1,7 +1,7 @@
 // Autoria das falas depois de uma troca de agente (achado na demonstração do POST-018, preexistente): cada fala guarda o
 // agente que estava no lado quando ela aconteceu (quem respondeu, ou a quem o usuário falou). O repasse da troca, o
 // contexto compartilhado, o texto do resumo e o painel de atividade usam esse nome, e não o do agente que está no lado
-// agora. Falas antigas, sem o registro, continuam com o agente atual do lado. Cobertura: o motor de verdade (send,
+// agora. Falas antigas, sem o registro, ficam com um rótulo neutro (item 4 da revalidação). Cobertura: o motor de verdade (send,
 // runTeam) com a ponte simulada e as mesmas funções que o App usa ao trocar o agente (sideText, restartPane).
 import assert from 'node:assert/strict'
 import { beforeEach, describe, test } from 'node:test'
@@ -96,10 +96,16 @@ describe('autoria das falas depois da troca de agente', () => {
     assert.deepEqual([goal.parts[0].k === 'text' && goal.parts[0].text, goal.agent], ['somar', 'Claude CLI'])
   })
 
-  test('controle: falas antigas, sem registro do agente, continuam com o agente atual do lado', () => {
-    const s = makeState({ conversations: [makeConv({ panes: [makePane('codex', [msg('user', 'pedido antigo', 1), msg('agent', 'resposta antiga', 2)]), makePane('claude')] })] })
+  // Item 4 da revalidação: a regra anterior (fala antiga herda o agente que está no lado agora) atribuía ao agente atual
+  // o que outro disse. Agora a fala sem registro fica com um rótulo neutro, e o histórico não é alterado.
+  test('falas antigas, sem registro do agente, ficam com o rótulo neutro (nunca o agente que ocupa o lado hoje)', () => {
+    const legacy = [msg('user', 'pedido antigo', 1), msg('agent', 'resposta antiga', 2)]
+    const s = makeState({ conversations: [makeConv({ panes: [makePane('codex', legacy), makePane('claude')] })] })
     const side = sideText(s, s.conversations[0], 0)
-    assert.equal(side.recent, 'Usuário: pedido antigo\n\nCodex: resposta antiga')
-    assert.match(conversationText(s, s.conversations[0]), /Usuário para Codex: pedido antigo\n\nCodex: resposta antiga/)
+    assert.equal(side.recent, 'Usuário: pedido antigo\n\nAgente (autor não registrado): resposta antiga')
+    const text = conversationText(s, s.conversations[0])
+    assert.match(text, /^Usuário: pedido antigo\n\nAgente \(autor não registrado\): resposta antiga$/)
+    assert.doesNotMatch(text, /Codex/)
+    assert.deepEqual(s.conversations[0].panes[0].messages.map((x) => x.agent), [undefined, undefined], 'o histórico fica como está')
   })
 })

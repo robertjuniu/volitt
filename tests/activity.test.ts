@@ -29,7 +29,8 @@ describe('activityFeed', () => {
   const conv: any = {
     panes: [
       { agentId: 'agy', messages: [
-        { id: 'a1', from: 'agent', ts: 10, status: 'done', parts: [
+        // As falas gravadas pelo app levam o agente do lado (44af300); a fixture também.
+        { id: 'a1', from: 'agent', agent: 'Antigravity', ts: 10, status: 'done', parts: [
           { k: 'tool', id: 't1', title: 'git status', status: 'done' },
           { k: 'thinking', text: 'pensando' },
           { k: 'tool', id: 't2', title: 'File /c:/x/a.ts', status: 'error' },
@@ -38,7 +39,7 @@ describe('activityFeed', () => {
         { id: 'a2', from: 'agent', ts: 20, status: 'done', parts: [{ k: 'text', text: 'só texto' }] }
       ] },
       { agentId: 'claude', messages: [
-        { id: 'p1', from: 'peer', ts: 15, peer: 'Antigravity', parts: [{ k: 'text', text: 'relatório' }] },
+        { id: 'p1', from: 'peer', agent: 'Claude CLI', ts: 15, peer: 'Antigravity', parts: [{ k: 'text', text: 'relatório' }] },
         { id: 'c1', from: 'app', ts: 16, parts: [{ k: 'check', title: 'Teste do projeto', ok: true, output: 'ok', durationMs: 1 }] }
       ] }
     ]

@@ -16,6 +16,11 @@ interface Props {
   connection?: Connection
   profile?: Profile
   busy: boolean
+  /**
+   * Revalidação: um teste do projeto pedido no cartão (ou recuperado depois da recarga) está rodando, mesmo sem agente
+   * ativo. O Parar e o Esc ficam disponíveis; o envio de mensagens segue a regra de `busy`.
+   */
+  stoppable?: boolean
   onSend: (text: string, attachments: string[], now?: boolean) => void
   onStop: () => void
   onTarget: (t: 0 | 1 | 'team') => void
@@ -137,7 +142,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
     }
     // Enter com o agente ocupado: fila. Ctrl+Enter: interrompe e manda já.
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(e.ctrlKey || e.metaKey) }
-    if (e.key === 'Escape' && p.busy) { e.preventDefault(); p.onStop() }
+    if (e.key === 'Escape' && (p.busy || p.stoppable)) { e.preventDefault(); p.onStop() }
   }
 
   const takeFiles = async (list: FileList) => { const f = await filesFrom(list); if (f.length) setFiles((x) => [...new Set([...x, ...f])]) }
@@ -235,7 +240,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
             <span className={`ring ${maxUtil == null ? 'na' : ''}`} style={{ ['--p' as any]: Math.round((maxUtil ?? 0) * 100), ['--c' as any]: usageColor(maxUtil ?? 0) }} />
             {maxUtil != null ? `${Math.round(maxUtil * 100)}%` : <Gauge size={14} />}
           </button>
-          {p.busy && <button className="send stop" onClick={p.onStop} aria-label={t('Parar (Esc)')} title={t('Parar (Esc)')}><Square size={13} fill="currentColor" /></button>}
+          {(p.busy || p.stoppable) && <button className="send stop" onClick={p.onStop} aria-label={t('Parar (Esc)')} title={t('Parar (Esc)')}><Square size={13} fill="currentColor" /></button>}
           {(!p.busy || text.trim()) && (
             <button className="send" onClick={() => submit()} disabled={!text.trim()} aria-label={p.busy ? t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já') : t('Enviar (Enter)')}
               title={p.busy ? (conv.target === 'team' ? t('Enviar para a coordenadora (entra no próximo passo dela)') : t('Enviar para a fila (Enter) · Ctrl+Enter interrompe e envia já')) : t('Enviar (Enter)')}>

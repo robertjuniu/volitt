@@ -48,12 +48,15 @@ const obj = (x: unknown): x is Record<string, any> => !!x && typeof x === 'objec
  * POST-016: o mínimo que a tela precisa para abrir o histórico (useAppState): listas de agentes, conexões e conversas,
  * cada conversa com painéis e mensagens. Perfis e configurações podem faltar (históricos antigos): os padrões da tela
  * preenchem; com outro tipo, não abre.
+ * REV-007: a tela usa sempre os dois lados (panes[0] e panes[1]) e lê `parts` de toda mensagem. Conversa com outro
+ * número de painéis ou mensagem sem `parts` é estrutura incompleta: a cópia íntegra assume e o original fica guardado.
+ * Campos opcionais de versões antigas (por exemplo, a fala sem `agent`, de antes de 44af300) continuam válidos.
  */
 export function storeShape(d: unknown): boolean {
   if (!obj(d) || !Array.isArray(d.agents) || !Array.isArray(d.connections) || !Array.isArray(d.conversations)) return false
   if ((d.settings !== undefined && !obj(d.settings)) || (d.profiles !== undefined && !Array.isArray(d.profiles))) return false
-  return d.agents.every(obj) && d.connections.every(obj) && d.conversations.every((c: unknown) => obj(c) && Array.isArray(c.panes) && c.panes.length >= 1
-    && c.panes.every((p: unknown) => obj(p) && Array.isArray(p.messages) && p.messages.every((m: unknown) => obj(m) && (m.status !== 'streaming' || Array.isArray(m.parts)))))
+  return d.agents.every(obj) && d.connections.every(obj) && d.conversations.every((c: unknown) => obj(c) && Array.isArray(c.panes) && c.panes.length === 2
+    && c.panes.every((p: unknown) => obj(p) && Array.isArray(p.messages) && p.messages.every((m: unknown) => obj(m) && Array.isArray(m.parts))))
 }
 const usable = (file: string): { ok: true; data: any } | { ok: false; why: 'unreadable' | 'shape' } => {
   const p = parse(file)

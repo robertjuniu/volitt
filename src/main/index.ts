@@ -16,6 +16,7 @@ import { collectDiff, gitRunFor } from './gitdiff'
 import { addWorktree } from './worktree'
 import { RunJournal } from './run-journal'
 import { TaskHost } from './task-host'
+import { CheckRuns, type CheckTaskRef } from './check-runs'
 import { createHash } from 'node:crypto'
 import { folderKey, WriterLocks } from './writers'
 import { writesWorkspace, type ReviewAccess } from '../shared/review-access'
@@ -38,6 +39,8 @@ let win: BrowserWindow | null = null
 const TASK_HOST = process.env.VOLITT_TASK_HOST !== '0'
 const journal = new RunJournal()
 const taskHost = new TaskHost()
+// REV-006: testes do projeto controlados aqui, por tarefa, revisão, candidato e tentativa (sobrevivem à recarga da tela).
+const checkRuns = new CheckRuns()
 let tray: Tray | null = null
 let quitting = false
 let closeToTray = true
@@ -454,15 +457,23 @@ app.whenReady().then(() => {
   const isSnapshot = (s: unknown): s is Snapshot => !!s && typeof s === 'object' && (s as Snapshot).v === 1 && typeof (s as Snapshot).root === 'string'
   handle('git:snapshot', (_e, cwd: string) => captureSnapshot(cwd), () => null)
   handle('git:candidate', (_e, base: Snapshot) => (isSnapshot(base) ? captureCandidate(base) : null), () => null)
-  handle('check:run', async (_e, req: RunCheckRequest & { stopId?: string; base?: Snapshot }) => {
+  handle('check:run', async (_e, req: RunCheckRequest & { stopId?: string; base?: Snapshot; task?: CheckTaskRef }) => {
     const stopId = typeof req?.stopId === 'string' ? req.stopId : undefined
     // Com a foto da tarefa, o teste só vale para o candidato entregue (digest igual antes e depois de rodar).
     const snap = isSnapshot(req?.base) ? req.base : undefined
     const bind = snap ? async () => { const c = await captureCandidate(snap, CANDIDATE_LIMITS, { diff: false }); return c.ok ? c.digest : null } : undefined
-    try { return await runAuthorizedCheck(checkAuths, req, { bind, onKill: (kill) => { if (stopId) shellKills.set(stopId, kill) } }) }
-    catch (err: any) { return { status: 'unknown', reason: 'error', detail: String(err?.message ?? err) } }
-    finally { if (stopId) shellKills.delete(stopId) }
+    const expect = typeof req?.expect === 'string' && req.expect ? req.expect : undefined
+    // REV-006: um teste da mesma tarefa e revisão já rodando (por exemplo, pedido de novo depois de a tela recarregar)
+    // devolve o resultado dele, sem outro processo; o Parar continua valendo para o processo que está rodando.
+    return checkRuns.run(req?.task, expect, async () => {
+      try { return await runAuthorizedCheck(checkAuths, req, { bind, onKill: (kill) => { if (stopId) shellKills.set(stopId, kill) } }) }
+      catch (err: any) { return { status: 'unknown', reason: 'error', detail: String(err?.message ?? err) } }
+      finally { if (stopId) shellKills.delete(stopId) }
+    }, stopId)
   }, () => ({ status: 'not_run', reason: 'not_authorized' }))
+  // REV-006: a tela recarregada pergunta que testes rodam ou terminaram e espera o de uma tarefa (sem rodar nada).
+  handle('check:active', () => checkRuns.active(), () => [])
+  handle('check:attach', (_e, taskId: string, revision: number) => checkRuns.attach(taskId, revision), () => null)
 
   // Identidade dos servidores (E3 · T12): o main guarda o pin de cada destino e, na primeira conexão, pergunta à pessoa
   // antes de autenticar. Testar e Executar passam pelo mesmo caminho (sshClient).

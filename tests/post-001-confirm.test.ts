@@ -183,9 +183,15 @@ describe('POST-001 · controles', () => {
 
   test('SSH/fora do Windows (unsupported): o teste fica manual e a pessoa decide com a pendência à vista', async () => {
     const tk = taskOf((await delivered()).state())
-    const ssh: TeamTask = { ...tk, state: 'pending', reason: 'check_unsupported', check: { status: 'not_run', reason: 'unsupported', origin: 'host', revision: 1, command: 'npm test', at: 1 } }
+    // Destino SSH: o app não fotografa a pasta remota, então não há base nem candidato Git (E2 é só Windows local).
+    const ssh: TeamTask = { ...tk, connectionId: 'vps', base: undefined, candidate: undefined, state: 'pending', reason: 'check_unsupported',
+      check: { status: 'not_run', reason: 'unsupported', origin: 'host', revision: 1, command: 'npm test', at: 1 } }
     assert.equal(canConfirm(ssh), true)
     assert.equal(confirmTask(ssh, 1, 2).task.confirmation?.from, 'pending')
+    // Controle: com candidato Git válido, a confirmação continua exigindo o digest atual.
+    const local: TeamTask = { ...ssh, connectionId: tk.connectionId, base: tk.base, candidate: tk.candidate }
+    assert.equal(confirmTask(local, 1, 2).applied, false)
+    assert.equal(confirmTask(local, 1, 2, tk.candidate!.digest).applied, true)
   })
 })
 

@@ -5,6 +5,7 @@ import { parseManifest } from '../shared/manifest'
 import type { AdapterKind, AgentDef, Connection, RunRequest } from '../shared/types'
 import { isAppUrl, type AppOrigin } from '../shared/url-policy'
 import { SUGGEST_HELPERS } from '../shared/suggest'
+import { isCheckTaskRef } from './check-runs'
 
 /** Quem mandou a mensagem, já lido do evento do Electron. */
 export interface SenderInfo {
@@ -127,7 +128,10 @@ export const PAYLOADS: Record<string, (a: unknown[]) => boolean> = {
   'shell:stop': ([s]) => id(s),
   'check:authorize': ([r]) => isRecord(r),
   'check:suggest': ([c, p]) => isConnection(c) && str(p),
-  'check:run': ([r]) => isRecord(r),
+  'check:run': ([r]) => isObj(r) && (r.task === undefined || isCheckTaskRef(r.task)) && (r.timeoutSec === undefined || Number.isInteger(r.timeoutSec)),
+  // REV-006: testes que o main controla (lista e espera do de uma tarefa); nada roda por estes canais.
+  'check:active': none,
+  'check:attach': ([tk, rev]) => id(tk) && Number.isInteger(rev) && (rev as number) >= 0,
   'git:snapshot': ([cwd]) => str(cwd) && !!cwd.trim(),
   'git:candidate': ([b]) => isRecord(b),
   'git:diff': ([c, cwd]) => isConnection(c) && str(cwd) && !!cwd.trim(),

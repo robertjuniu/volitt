@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { EFFORT_LABEL, modelLabel } from '../../main/adapters'
 import { isBackstage } from './Activity'
 import type { AgentDef, Detection } from '../../shared/types'
-import { stripBlocks, type PaneStatus, type Runtime } from './engine'
+import { bubbleAuthor, stripBlocks, type PaneStatus, type Runtime } from './engine'
 import type { Msg, Pane, Part } from './state'
 import type { TeamTask } from '../../shared/acceptance'
 import { TaskCard, type TaskActions } from './TaskCard'
@@ -69,7 +69,7 @@ export function ChatPane(p: Props) {
           : (
             <div className="thread">
               {shown.map((m) => (
-                <Message key={m.id} m={m} side={p.idx} agentName={p.agent?.name ?? t('Agente')} showThinking={p.showThinking}
+                <Message key={m.id} m={m} side={p.idx} agentName={m.agent ?? p.agent?.name ?? t('Agente')} author={bubbleAuthor(m, p.agent?.name)} showThinking={p.showThinking}
                   peerName={p.peerName} onAnswer={(part, allow) => p.onAnswer(m.id, part, allow)} onLogin={p.onLogin}
                   tasks={p.tasks} taskActions={p.taskActions} />
               ))}
@@ -155,8 +155,8 @@ function EmptyPane({ agent, detection, side, onOpenSettings, onLogin }: { agent?
   )
 }
 
-const Message = memo(function Message({ m, side, agentName, showThinking, peerName, onAnswer, onLogin, tasks, taskActions }: {
-  m: Msg; side: 0 | 1; agentName: string; showThinking: boolean; peerName: (f?: string) => string; onLogin: () => void
+const Message = memo(function Message({ m, side, agentName, author, showThinking, peerName, onAnswer, onLogin, tasks, taskActions }: {
+  m: Msg; side: 0 | 1; agentName: string; author?: string | null; showThinking: boolean; peerName: (f?: string) => string; onLogin: () => void
   onAnswer: (part: Extract<Part, { k: 'perm' }>, allow: boolean) => void
   tasks?: TeamTask[]; taskActions?: TaskActions
 }) {
@@ -184,6 +184,7 @@ const Message = memo(function Message({ m, side, agentName, showThinking, peerNa
   const last = m.parts[m.parts.length - 1]
   return (
     <div className="msg agent" aria-busy={streaming}>
+      {author && <div className="msg-author">{author}</div>}
       {m.parts.map((x, i) => <PartView key={i} part={x} side={side} onAnswer={onAnswer} showThinking={showThinking} caret={streaming && x === last && x.k === 'text'} />)}
       {streaming && (!last || last.k !== 'text') && <div className="typing" aria-label={t('{name} está trabalhando', { name: agentName })}><i /><i /><i /></div>}
       {m.error && <ErrorCard error={m.error} onLogin={onLogin} />}

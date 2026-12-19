@@ -6,6 +6,7 @@ import type { Candidate, Snapshot } from '../shared/candidate'
 import type { ReviewAccess } from '../shared/review-access'
 import type { SuggestRequest, SuggestResult } from '../shared/suggest'
 import type { SkillPreview as SkillPreviewView } from '../main/skills'
+import type { CheckRunInfo, CheckTaskRef } from '../main/check-runs'
 
 const listeners = new Map<string, (ev: AgentEvent, seq: number) => void>()
 // Fim de uma execução retomada depois da recarga (E5 · T23): a resposta do pedido original foi para a página anterior.
@@ -108,7 +109,11 @@ const api = {
    * Roda o teste autorizado na pasta da implementadora; stopId permite interromper com stopShell.
    * Com base (foto da tarefa) e expect (digest do candidato), o teste só vale se a pasta for esse candidato antes e depois.
    */
-  checkRun: (req: { authId: string; cwd: string; stopId?: string; base?: Snapshot; expect?: string; command?: string; deadlineMs?: number; deadlineAt?: number }): Promise<CheckRunResult> => ipcRenderer.invoke('check:run', req),
+  checkRun: (req: { authId: string; cwd: string; stopId?: string; base?: Snapshot; expect?: string; command?: string; deadlineMs?: number; deadlineAt?: number; timeoutSec?: number; task?: CheckTaskRef }): Promise<CheckRunResult & { joined?: boolean }> => ipcRenderer.invoke('check:run', req),
+  /** REV-006: testes que o processo principal controla, rodando ou terminados (para a tela recarregada; nada roda). */
+  checkActive: (): Promise<CheckRunInfo[]> => ipcRenderer.invoke('check:active'),
+  /** REV-006: espera o teste de uma tarefa e revisão que segue no processo principal (null: ele não conhece). */
+  checkAttach: (taskId: string, revision: number): Promise<CheckRunResult | null> => ipcRenderer.invoke('check:attach', taskId, revision),
   /** Foto da pasta antes do despacho (HEAD ou árvore nascente, índice, mudanças que já existiam). Só leitura. */
   gitSnapshot: (cwd: string): Promise<Snapshot | null> => ipcRenderer.invoke('git:snapshot', cwd),
   /** O que mudou desde a foto, identificado pelo conteúdo, com o diff para a revisora. Só leitura. */

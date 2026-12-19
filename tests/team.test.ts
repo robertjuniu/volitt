@@ -24,7 +24,7 @@ const team = (over: any = {}, profile: any = {}) =>
   makeState({ profiles: [makeProfile({ checkAuthId: profile.testCommand ? 'auth1' : undefined, ...profile })], conversations: [makeConv({ profileId: 'p1', target: 'team', ...over })] })
 
 describe('Equipe: mensagens do usuário durante o ciclo', () => {
-  test('durante o teste do projeto, a mensagem espera e vai junto da revisão; nunca dois processos no mesmo lado', async () => {
+  test('durante o teste do projeto, a mensagem espera; a revisão (sessão nova) não a consome e ela vai uma vez depois; nunca dois processos no mesmo lado', async () => {
     let releaseShell!: () => void
     respond('checkRun', () => new Promise((r) => { releaseShell = () => r({ status: 'passed', exitCode: 0, durationMs: 1, output: 'ok' }) }))
     const { engine, state } = mountEngine(team({}, { testCommand: 'npm test' }))
@@ -38,7 +38,16 @@ describe('Equipe: mensagens do usuário durante o ciclo', () => {
     assert.equal(state().conversations[0].panes[0].messages.at(-1)!.status, 'queued')
     releaseShell(); await tick(20)
     assert.equal(running(0).length, 1)
-    assert.match(running(0)[0].req.prompt, /enquanto você trabalhava:\n- use TypeScript/)
+    // REV-005: a revisão em sessão nova recebe só o pacote dela; a mensagem continua na fila.
+    assert.doesNotMatch(running(0)[0].req.prompt, /use TypeScript/)
+    assert.ok(state().conversations[0].panes[0].messages.some((m) => m.status === 'queued' && m.parts.some((p) => p.k === 'text' && p.text === 'use TypeScript')))
+    pend.shift()!.done(REVIEW('approved'))
+    await tick(30)
+    // Fim do ciclo: a fila vai pelo fluxo normal, uma vez só.
+    const delivered = pend.filter((p) => /use TypeScript/.test(p.req.prompt))
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0].req.paneKey, 'c1:0')
+    assert.equal(state().conversations[0].panes[0].messages.filter((m) => m.status === 'queued').length, 0)
   })
 
   test('Equipe começa com um lado ocupado: espera ele terminar antes de coordenar', async () => {

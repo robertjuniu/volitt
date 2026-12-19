@@ -20,7 +20,8 @@ const fresh = () => { const d = join(root, `d${++n}`); mkdirSync(d); return join
 const legacy = (extra: object = {}) => ({
   version: 1, settings: { lang: 'pt' }, connections: [], agents: [], usage: {},
   profiles: [{ id: 'p1', name: 'Antigo', team: [], coordinator: 1, tasks: [{ id: 't1', name: 'Revisar', goal: 'x' }], campoDeOutraVersao: 7 }],
-  conversations: [{ id: 'c1', title: 'Conversa antiga', updatedAt: 1, panes: [{ messages: [{ id: 'm1', from: 'user', parts: [{ k: 'text', text: 'oi' }], ts: 1 }] }] }],
+  // REV-007: a tela usa os dois lados de toda conversa; a fixture tem os dois, como os históricos reais.
+  conversations: [{ id: 'c1', title: 'Conversa antiga', updatedAt: 1, panes: [{ messages: [{ id: 'm1', from: 'user', parts: [{ k: 'text', text: 'oi' }], ts: 1 }] }, { messages: [] }] }],
   ...extra
 })
 

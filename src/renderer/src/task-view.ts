@@ -1,7 +1,7 @@
 // O que o cartão da tarefa mostra, sem React: título pelo estado, fatos separados pela origem e ações possíveis.
 // Fica fora do .tsx para os testes (type stripping do Node não aceita JSX) conferirem os textos e as regras.
 import { t } from '../../shared/i18n'
-import { awaitsDecision, canAskOpinion, canChangeCriterion, canConfirm, canExtend, checkable, reserveStep, correctionsFor, roundsAllowed, vetoes, type CheckRecord, type TaskReason, type TeamTask } from '../../shared/acceptance'
+import { awaitsDecision, canAskOpinion, canChangeCriterion, canConfirm, canExtend, checkable, checkSatisfied, isProvenBinding, reserveStep, correctionsFor, roundsAllowed, vetoes, type CheckRecord, type TaskReason, type TeamTask } from '../../shared/acceptance'
 import { statLine, type CandidateSummary } from '../../shared/candidate'
 import type { ReviewAccess } from '../../shared/review-access'
 import { checkReasonText, checkScopeText, checkTitle, reviewAccessText } from './engine'
@@ -201,9 +201,12 @@ export function taskFacts(x: TeamTask): Fact[] {
   // com a pessoa (o parecer que os cita não muda isso). Nesta versão, "Verificado" não é alcançado pela tarefa normal.
   if (x.criteria.length && x.mode !== 'solo') {
     const byApp = x.criteria.filter((c) => c.source === 'check' && !!x.config.command)
-    out.push({ label: t('Critérios'), origin: 'app', value: t('{n} de {m} conferido pelo app', { n: byApp.length, m: x.criteria.length }),
+    // REV-004: "conferido pelo app" conta só com a evidência observada, o mesmo teste que libera Confirmar (comando
+    // exigido, esta revisão, esta versão da pasta, dentro do prazo). Ter um comando configurado não basta.
+    const proven = !!x.check && x.check.status === 'passed' && checkSatisfied(x)
+    out.push({ label: t('Critérios'), origin: 'app', value: t('{n} de {m} conferido pelo app', { n: proven ? byApp.length : 0, m: x.criteria.length }),
       // O texto do critério do teste é gravado em PT ao criar a tarefa; aqui ele sai na língua da tela.
-      detail: [...x.criteria.map((c) => `${c.id} · ${c.source === 'check' && x.config.command ? t('o comando "{cmd}" passa', { cmd: x.config.command }) : c.text}: ${byApp.includes(c) ? t('o app roda o teste') : t('sua conferência')}`),
+      detail: [...x.criteria.map((c) => `${c.id} · ${c.source === 'check' && x.config.command ? t('o comando "{cmd}" passa', { cmd: x.config.command }) : c.text}: ${!byApp.includes(c) ? t('sua conferência') : proven ? t('o app rodou o teste e ele passou nesta versão') : t('o app roda o teste · ainda sem resultado válido nesta versão')}`),
         t('O parecer da revisora é uma opinião sobre estes critérios; nesta versão, o app não conclui sozinho: a confirmação é sua.')].join('\n') })
   }
   if (x.writerReport?.changes.length || x.writerReport?.tests.length) {
@@ -247,7 +250,8 @@ export function taskView(x: TeamTask, o: { hasCheck: boolean; canAutoCheck: bool
   const hold = !confirm && awaitsDecision(x)
   const opinion = !!o.reviewer?.ok && canAskOpinion(x)
   const findings = canExtend(x) ? correctionsFor(x) : []
-  const reconcile = findings.length > 0 && !x.bind
+  // Vínculo ausente ou legado incompleto: antes de continuar, a pessoa reconcilia (migração defensiva).
+  const reconcile = findings.length > 0 && !isProvenBinding(x.bind)
   const now = o.now ?? Date.now()
   const facts = taskFacts(x)
   // O teste que a tarefa exige e o que o projeto usa agora, quando são diferentes (o cartão explica antes da troca).

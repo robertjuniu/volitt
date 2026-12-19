@@ -16,7 +16,8 @@ const task = (over: Partial<TeamTask> = {}): TeamTask => ({
   cwd: 'C:/proj', connectionId: 'local', config: { command: '', timeoutSec: 600, maxRounds: 3 }, criteria: [], rounds: [], delivered: true,
   change: 'yes', diffStat: ' soma.js | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)', review: { ...accept(), revision: 2, by: 'Claude', at: 0 },
   // Toda tarefa nova grava o vínculo no início (revalidação de POST-002); sem ele, o cartão pede a reconciliação.
-  bind: { coordinator: 0, agents: ['claude', 'codex'], connectionId: 'local', cwds: ['C:/proj', 'C:/proj'] }, ...over
+  // A tarefa nova também grava a assinatura da configuração efetiva (REV-002); sem ela, continuar pede reconciliação.
+  bind: { coordinator: 0, agents: ['claude', 'codex'], connectionId: 'local', cwds: ['C:/proj', 'C:/proj'], config: 'cfg-teste' }, ...over
 })
 const local = { hasCheck: false, canAutoCheck: true }
 

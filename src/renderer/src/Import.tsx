@@ -57,13 +57,16 @@ export function ImportTab({ state, update }: { state: AppState; update: (fn: (s:
     if (r.format === 'parcial') note(t('{n} trecho(s) ilegível(is) ficaram de fora; o resto foi importado.', { n: r.skipped }))
     const msgs = r.msgs
     const agentId = SOURCES.find((s) => s.id === c.source)!.agent
-    const lines = msgs.map((m) => `${m.from === 'user' ? t('Usuário') : 'Antigravity'}: ${m.text}`)
+    const lines = msgs.map((m) => `${m.from === 'user' ? t('Usuário') : SOURCES.find((x) => x.id === c.source)!.label}: ${m.text}`)
     const recent = lines.slice(-3).map((l) => (l.length > 2500 ? l.slice(0, 2500) + '…' : l)).join('\n\n')
     update((s) => {
       if (s.conversations.some((x) => x.importedFrom === key)) return s
       const other = agentId === 'claude' ? (s.agents.some((a) => a.id === 'codex') ? 'codex' : 'agy') : 'claude'
       const conv = newConversation({ connectionId: 'local', path: c.cwd, a: paneCfg(agentId, s), b: paneCfg(other, s), profile })
-      const messages: Msg[] = msgs.map((m) => ({ id: uid(), from: m.from, parts: [{ k: 'text', text: m.text }], ts: m.ts || c.updatedAt, status: 'done' }))
+      // Item 4: a origem comprovada é o app de onde a conversa foi lida (o arquivo dele). Ela fica na fala, sem inferir
+      // nada além disso: quem responde é aquele app; a pessoa falou com ele.
+      const origin = c.source === 'agy-app' ? 'Antigravity (app)' : SOURCES.find((x) => x.id === c.source)!.label
+      const messages: Msg[] = msgs.map((m) => ({ id: uid(), from: m.from, agent: origin, parts: [{ k: 'text', text: m.text }], ts: m.ts || c.updatedAt, status: 'done' }))
       // O CLI não abre as conversas do app: começa sessão nova levando resumo e últimas falas (como na troca de agente).
       conv.panes[0] = c.source === 'agy-app'
         ? { ...conv.panes[0], messages, handoff: recent ? { from: 'Antigravity (app)', recent, intro: t('Esta conversa veio do app Antigravity; continue de onde ela parou.') } : undefined }
