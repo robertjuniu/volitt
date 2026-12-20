@@ -62,8 +62,9 @@ describe('POST-015: promessas públicas com a condição que o código aplica', 
   })
 
   test('assinatura: condicional até a primeira versão assinada; leitura impossível bloqueia; sem assinatura só no ensaio', () => {
-    assert.match(readme, /Until the first signed release is published, builds are unsigned/)
-    assert.match(policy, /Status: signing is being set up/)
+    assert.match(readme, /> The Windows installer for \[v0\.1\.5\][^\n]*published without a code signature/)
+    assert.match(policy, /The signing integration is not active/)
+    assert.match(policy, /\*\*Stable\*\*[^\n]*workflow stops if signing is not configured/)
     assert.match(policy, /The same happens when the signature cannot be checked/)
     assert.equal((updateTrust(sig('valid', 'CN=Volitt'), sig('unknown')) as any).reason, 'unknown')
     assert.equal(updateTrust(sig('unsigned'), sig('unsigned')).ok, true)
