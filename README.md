@@ -231,7 +231,9 @@ Volitt only shows what the CLI officially reports. When a value isn't available,
 Grab **`Volitt-Setup-<version>.exe`** from the [latest release](https://github.com/robertjuniu/volitt/releases/latest) and run it. Installation is one click: no wizard, no admin rights, and Volitt opens when it is done. Uninstall it from *Windows Settings → Apps*.
 
 > [!IMPORTANT]
-> Volitt is open source and its installer is built on GitHub Actions from this repository. Signing is being set up with [SignPath Foundation](https://signpath.org) (see the [code signing policy](CODE_SIGNING_POLICY.md)). Until releases are signed, Windows may show *"Windows protected your PC"*: click **More info → Run anyway**.
+> The Windows installer for [v0.1.5](https://github.com/robertjuniu/volitt/releases/tag/v0.1.5) was built from this repository in GitHub Actions and published without a code signature. Windows may warn about an unverified publisher. To explore Volitt without installing it, see the [screenshots](#-screenshots) and the source code above.
+
+This README follows the `main` branch. Some features described here may not be available in the installer yet. See the [release notes](https://github.com/robertjuniu/volitt/releases) for published builds.
 
 ### Requirements
 
@@ -479,7 +481,7 @@ Claude, Codex, Gemini and Antigravity are trademarks of their respective owners.
 
 ## ✍️ Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Team roles and the privacy statement are in the [code signing policy](CODE_SIGNING_POLICY.md). Until the first signed release is published, builds are unsigned (see [Download](#download)).
+See the [code signing policy](CODE_SIGNING_POLICY.md) for the status of published builds and the signing requirements for future releases.
 
 ## 📄 License
 
