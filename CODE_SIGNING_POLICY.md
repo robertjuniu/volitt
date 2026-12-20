@@ -1,15 +1,15 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+The [v0.1.5 Windows installer](https://github.com/robertjuniu/volitt/releases/tag/v0.1.5) was published without a code signature. The signing integration is not active. The requirements below apply to future signed releases, not to v0.1.5.
 
-## What gets signed
+## What future signed releases must sign
 
-Two files built from this repository by the [Release workflow](.github/workflows/release.yml):
+The [Release workflow](.github/workflows/release.yml) builds these files from source:
 
 - the app executable (`Volitt.exe`), signed before it is packaged, because it is what the installer and every update install;
 - the Windows installer (`Volitt-Setup-<version>.exe`).
 
-Every binary is built from source on GitHub Actions; nothing built on a personal machine is signed. Before a draft release is created, the workflow checks that both signatures are valid and come from the expected certificate, and that each update package matches its `RELEASES` line (`scripts/verify-release.ts`).
+Release binaries are built from source in GitHub Actions. For signed builds, the workflow checks that both signatures are valid and come from the expected certificate. It also checks that each update package matches its `RELEASES` entry (`scripts/verify-release.ts`).
 
 ## Channels
 
@@ -18,7 +18,7 @@ Every binary is built from source on GitHub Actions; nothing built on a personal
 
 The installed app also checks the update it downloaded: if the new `Volitt.exe` is not signed by the same certificate as the running one, it is not offered and its folder is set aside (nothing is deleted). The same happens when the signature cannot be checked (for example, when Windows PowerShell's signature module cannot be loaded); the reason is logged. An unsigned installation (rehearsal) accepts an unsigned update with a warning; a signed installation never does.
 
-Status: signing is being set up. Until the first signed release is published, builds are unsigned and the signed install → update path has not been exercised on a real release.
+The signed installation and update path has not yet been exercised in a published release.
 
 ## Team
 
@@ -28,8 +28,7 @@ Status: signing is being set up. Until the first signed release is published, bu
 | Approvers | [Robert Júnior](https://github.com/robertjuniu) |
 
 - Changes from people outside the team are reviewed by a committer before they are merged.
-- Every signing request is approved by hand by an approver.
-- All team members use multi-factor authentication on GitHub and SignPath.
+- Future signing requests require manual approval from a listed approver.
 
 ## Privacy
 
